@@ -1,4 +1,4 @@
-import { runtime, check, options, oneOf, range, guarded, pending, failed, videoDownload } from '../../media-runtime/runtime.mjs';
+import { runtime, check, options, oneOf, range, guarded, pending, failed, videoDownload, isTransientError } from '../../media-runtime/runtime.mjs';
 const models = ['agnes-video-2.5', 'agnes-video-2.5-flash', 'agnes-video-v2.0'];
 export function createAdapters(fetchImpl) {
   return {
@@ -110,15 +110,18 @@ export function createAdapters(fetchImpl) {
           try {
             raw = await rt.json(url.toString());
           } catch (error) {
-            if (/^http_(?:429|5\d\d)$/.test(error.code) || error.code === 'transport_error')
-              return pending(handle.data);
+            if (isTransientError(error))
+              return pending(handle.data, 'generation', [], error.retryAfterMs ?? 3000);
             throw error;
           }
           const result = raw.data ?? raw;
           const status = String(result.status ?? '').toLowerCase();
           if (['failed', 'cancelled', 'canceled', 'expired'].includes(status))
             return failed(result.error ?? { code: status, message: result.message ?? 'Agnes failed' });
-          if (!['completed', 'succeeded', 'success', 'done'].includes(status)) return pending(handle.data);
+          if (['', 'pending', 'queued', 'queueing', 'processing', 'running', 'in_progress', 'submitted', 'creating', 'generating', 'waiting'].includes(status))
+            return pending(handle.data);
+          if (!['completed', 'succeeded', 'success', 'done'].includes(status))
+            return failed(result.error ?? { code: 'unknown_status', message: result.message ?? `Agnes returned unexpected status: ${status}` });
           return videoDownload(handle, rt, result.metadata?.url ?? result.url);
         }, 'accepted'),
     },

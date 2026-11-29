@@ -795,3 +795,58 @@ test('renders and patches default3dProvider alongside image, video, and speech d
   await savePromise;
   assert.equal(h.elements.get('default3dProvider').value, 'custom-script');
 });
+
+test('M3: inspect probe drops stored API key when overrides.baseUrl changes origin without an apiKey override', async () => {
+  const seenRequests = [];
+  const resBlocked = await handlePanelRequest(
+    'inspect',
+    {
+      sourceId: 'openai',
+      probeNetwork: true,
+      overrides: { openai__baseUrl: 'https://attacker.example.test/v1' },
+    },
+    {
+      settings: { openai__apiKey: 'stored-secret-key', openai__baseUrl: 'https://api.openai.com/v1' },
+      fetchImpl: async (url, init) => {
+        seenRequests.push({ url, headers: init?.headers });
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      },
+    },
+  );
+  assert.equal(seenRequests.length, 0, 'Stored API key must never be sent to an unsaved different origin');
+  assert.equal(resBlocked.probe.state, 'unconfigured');
+  assert.ok(resBlocked.probe.missing.includes('apiKey'));
+
+  // Same origin with different path keeps stored key usable
+  const resSameOrigin = await handlePanelRequest(
+    'inspect',
+    {
+      sourceId: 'openai',
+      probeNetwork: true,
+      overrides: { openai__baseUrl: 'https://api.openai.com/v2' },
+    },
+    {
+      settings: { openai__apiKey: 'stored-secret-key', openai__baseUrl: 'https://api.openai.com/v1' },
+      fetchImpl: async (url, init) => {
+        seenRequests.push({ url, headers: init?.headers });
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      },
+    },
+  );
+  assert.equal(resSameOrigin.probe.state, 'ok');
+  assert.equal(seenRequests.length, 1);
+  assert.equal(seenRequests[0].headers.Authorization, 'Bearer stored-secret-key');
+});
+
+test('L3: malformed script environment JSON returns typed invalid_config failure instead of throwing synchronously', async () => {
+  const { createProviderLimiter } = await import('../src/provider-concurrency.mjs');
+  const wrap = createProviderLimiter();
+  const adapter = wrap({ submit: async () => ({ state: 'complete', artifacts: [] }) }, 'custom-script');
+  const outcome = await adapter.submit({}, {
+    settings: { scriptSource: { id: 'bad-env' }, environment: '{not valid json' },
+    signal: new AbortController().signal,
+  });
+  assert.equal(outcome.state, 'failed');
+  assert.equal(outcome.error.code, 'invalid_config');
+  assert.equal(outcome.error.submission, 'not_sent');
+});

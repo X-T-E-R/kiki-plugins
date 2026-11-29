@@ -49,6 +49,7 @@ async function harness(vendor, responses, settings = {}) {
       signal: new AbortController().signal,
       settings: { baseUrl: 'https://api.example.test/v1', apiKey: 'YOUR_API_KEY', ...settings },
       stagingDir,
+      workspaceRoot: scratch,
       jobId: 'job-fixture',
       progress() {},
     },
@@ -137,7 +138,7 @@ await test('Veo operation submit/poll/authenticated download and role counterexa
     json({
       done: true,
       response: {
-        generateVideoResponse: { generatedSamples: [{ video: { uri: 'https://cdn.example.test/video.mp4' } }] },
+        generateVideoResponse: { generatedSamples: [{ video: { uri: 'https://generativelanguage.googleapis.com/v1beta/files/video.mp4' } }] },
       },
     }),
     binary(),
@@ -815,7 +816,7 @@ await test('Selected connection replaces endpoint/key, rotates opaque headers an
   assert.equal(h.calls.length, 3);
 });
 await test('Google connection uses its x-goog-api-key on API and vendor-authenticated video download', async () => {
-  const h = await harness('google', [json({ name: 'operations/selected' }), json({ done: true, response: { generateVideoResponse: { generatedSamples: [{ video: { uri: 'https://cdn.example.test/selected.mp4' } }] } } }), binary()], { connectionId: 'google-fixture' });
+  const h = await harness('google', [json({ name: 'operations/selected' }), json({ done: true, response: { generateVideoResponse: { generatedSamples: [{ video: { uri: 'https://generativelanguage.googleapis.com/v1beta/files/selected.mp4' } }] } } }), binary()], { connectionId: 'google-fixture' });
   h.ctx.connection = async () => ({ id: 'google-fixture', type: 'google', authentication: 'api-key', baseUrl: 'https://google.example.test/custom/v1beta', headers: { 'x-goog-api-key': 'selected-google-key' } });
   const created = outcome(await h.adapters.video.submit(video(), h.ctx));
   assert.equal(created.state, 'pending');
@@ -950,7 +951,12 @@ await test('Native fetch redirect boundary preserves originals without forwardin
     targetUrl = await listen(target);
     const stagingDir = await mkdtemp(path.join(scratch, 'native-redirect-'));
     const credentials = { Authorization: 'Bearer synthetic-only', 'x-goog-api-key': 'synthetic-google-key', 'x-grok-identity': 'synthetic-identity', 'x-account-id': 'synthetic-account' };
-    const rt = await runtime({ settings: { connectionId: 'synthetic-connection' }, connection: async () => ({ id: 'synthetic-connection', baseUrl: sourceUrl, authentication: 'api-key', headers: credentials }), signal: new AbortController().signal, stagingDir });
+    const rt = await runtime(
+      { settings: { connectionId: 'synthetic-connection' }, connection: async () => ({ id: 'synthetic-connection', baseUrl: sourceUrl, authentication: 'api-key', headers: credentials }), signal: new AbortController().signal, stagingDir },
+      globalThis.fetch,
+      false,
+      { allowPrivateNetwork: true },
+    );
     // Real Node fetch, not an injected mock: this fails on the original helper,
     // where custom API-key and identity fields reach the second localhost origin.
     await assert.rejects(rt.json(`${sourceUrl}/api-redirect`, { prompt: 'synthetic' }), error => error.code === 'http_redirect' && error.submission === 'unknown');
@@ -1013,7 +1019,7 @@ await test('Runtime cancels non-OK and early-exit response bodies and enforces p
     if (canceled === 0) return trackedResponse(502, 'application/json');
     return trackedResponse(200, 'text/html');
   });
-  await assert.rejects(() => rt.send('https://api.example.test/v1/images'), (err) => err.code === 'http_502');
+  await assert.rejects(() => rt.send('https://api.example.test/v1/images'), (err) => err.code === 'upstream_error' && err.httpStatus === 502);
   assert.equal(canceled, 1, 'non-OK response body must be cancelled');
   assert.notEqual(seenSignal, ctx.signal, 'fetch signal must combine context.signal with a per-request timeout');
   await assert.rejects(() => rt.download('https://cdn.example.test/out.png', 'out.png', 'image'), (err) => err.code === 'invalid_media');
@@ -1021,4 +1027,310 @@ await test('Runtime cancels non-OK and early-exit response bodies and enforces p
   const audioOutcome = await receiveAudio(trackedResponse(200, 'application/json'), ctx, 'a.mp3', 'audio/mpeg');
   assert.equal(audioOutcome.state, 'failed');
   assert.equal(canceled, 3, 'receiveAudio early-exit response body must be cancelled');
+});
+
+await test('H1: upstream 4xx/5xx error bodies are parsed, secret-scrubbed, mapped to semantic codes, and 429/503 Retry-After is preserved', async () => {
+  const policyH = await harness('openai', [
+    new Response(
+      JSON.stringify({ error: { code: 'content_policy_violation', type: 'invalid_request_error', message: 'Blocked prompt for key YOUR_API_KEY Bearer secret-tok-123' } }),
+      { status: 400, headers: { 'content-type': 'application/json' } },
+    ),
+  ]);
+  const policyRes = outcome(await policyH.adapters.image.submit(image(), policyH.ctx));
+  assert.equal(policyRes.state, 'failed');
+  assert.equal(policyRes.error.code, 'content_policy');
+  assert.equal(policyRes.error.submission, 'rejected');
+  assert.doesNotMatch(policyRes.error.message, /YOUR_API_KEY|secret-tok-123/);
+
+  const rateH = await harness('openai', [
+    new Response(
+      JSON.stringify({ error: { code: 'rate_limit_exceeded', message: 'Too many requests' } }),
+      { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '12' } },
+    ),
+  ]);
+  const rateRes = outcome(await rateH.adapters.image.submit(image(), rateH.ctx));
+  assert.equal(rateRes.state, 'failed');
+  assert.equal(rateRes.error.code, 'rate_limited');
+  assert.equal(rateRes.error.submission, 'unknown');
+  assert.equal(rateRes.error.retryAfterMs, 12_000);
+
+  const authH = await harness('openai', [
+    new Response(JSON.stringify({ error: { message: 'Invalid API key sk-live-secret9999' } }), { status: 401, headers: { 'content-type': 'application/json' } }),
+  ]);
+  const authRes = outcome(await authH.adapters.image.submit(image(), authH.ctx));
+  assert.equal(authRes.error.code, 'auth');
+  assert.doesNotMatch(authRes.error.message, /sk-live-secret9999/);
+
+  const quotaH = await harness('openai', [
+    new Response(JSON.stringify({ error: { code: 'insufficient_quota', message: 'You exceeded your current quota' } }), { status: 429, headers: { 'content-type': 'application/json' } }),
+  ]);
+  assert.equal(outcome(await quotaH.adapters.image.submit(image(), quotaH.ctx)).error.code, 'quota_exhausted');
+
+  const modelH = await harness('openai', [
+    new Response(JSON.stringify({ error: { code: 'model_not_found', message: 'The model does not exist' } }), { status: 404, headers: { 'content-type': 'application/json' } }),
+  ]);
+  assert.equal(outcome(await modelH.adapters.image.submit(image(), modelH.ctx)).error.code, 'invalid_model');
+});
+
+await test('H2: numeric TimeoutError code=23 is normalized to string timeout across runtime and streaming uses chunk-resetting idle timeout', async () => {
+  const { failed, receiveAudio, runtime } = await import('../runtime.mjs');
+  const domTimeout = new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+  assert.equal(typeof domTimeout.code, 'number');
+  assert.equal(domTimeout.code, 23);
+
+  const normalized = outcome(failed(domTimeout, 'accepted'));
+  assert.equal(normalized.state, 'failed');
+  assert.equal(typeof normalized.error.code, 'string');
+  assert.equal(normalized.error.code, 'timeout');
+
+  // receiveAudio with a stream throwing TimeoutError (code === 23) must emit string code 'timeout'
+  const stagingDir = await mkdtemp(path.join(scratch, 'timeout-code23-'));
+  const failingAudio = new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2]));
+        controller.error(domTimeout);
+      },
+    }),
+    { headers: { 'content-type': 'audio/mpeg' } },
+  );
+  const audioRes = outcome(await receiveAudio(failingAudio, { signal: new AbortController().signal, stagingDir }, 'speech.mp3', 'audio/mpeg'));
+  assert.equal(audioRes.state, 'failed');
+  assert.equal(audioRes.error.code, 'timeout');
+
+  // Healthy slow-streaming download exceeding header requestTimeoutMs succeeds because idle timer resets per chunk
+  const rt = await runtime(
+    { signal: new AbortController().signal, settings: { baseUrl: 'https://api.example.test/v1', apiKey: 'YOUR_API_KEY' }, stagingDir },
+    async () =>
+      new Response(
+        new ReadableStream({
+          async start(controller) {
+            for (let i = 0; i < 4; i++) {
+              await new Promise((r) => setTimeout(r, 35));
+              controller.enqueue(new Uint8Array([0x00, 0x01, 0x02, 0x03]));
+            }
+            controller.close();
+          },
+        }),
+        { headers: { 'content-type': 'video/mp4' } },
+      ),
+    false,
+    { requestTimeoutMs: 80, streamIdleTimeoutMs: 200 },
+  );
+  const downloaded = await rt.download('https://cdn.example.test/slow-healthy.mp4', 'slow.mp4', 'video');
+  assert.equal(downloaded.complete, true);
+  assert.equal((await readFile(downloaded.path)).byteLength, 16);
+});
+
+await test('H3: videoDownload fails permanently on 403/404 and invalid_media; unknown provider statuses fail instead of endless pending', async () => {
+  const expiredH = await harness('newapi', [
+    json({ data: { status: 'SUCCEEDED', result_url: 'https://cdn.example.test/expired.mp4' } }),
+    new Response('Forbidden', { status: 403 }),
+  ]);
+  const expiredRes = outcome(await expiredH.adapters.video.poll({ version: 1, data: { id: 'task-1', model: 'm' } }, expiredH.ctx));
+  assert.equal(expiredRes.state, 'failed');
+  assert.equal(expiredRes.error.code, 'download_failed');
+
+  const htmlDocH = await harness('newapi', [
+    json({ data: { status: 'SUCCEEDED', result_url: 'https://cdn.example.test/error.mp4' } }),
+    new Response('<html>error</html>', { status: 200, headers: { 'content-type': 'text/html' } }),
+  ]);
+  const htmlDocRes = outcome(await htmlDocH.adapters.video.poll({ version: 1, data: { id: 'task-2', model: 'm' } }, htmlDocH.ctx));
+  assert.equal(htmlDocRes.state, 'failed');
+  assert.equal(htmlDocRes.error.code, 'download_failed');
+
+  // Transient 503 download failure retries with exponential backoff
+  const transientH = await harness('newapi', [
+    json({ data: { status: 'SUCCEEDED', result_url: 'https://cdn.example.test/flaky.mp4' } }),
+    new Response('Busy', { status: 503, headers: { 'retry-after': '7' } }),
+  ]);
+  const retryRes = outcome(await transientH.adapters.video.poll({ version: 1, data: { id: 'task-3', model: 'm' } }, transientH.ctx));
+  assert.equal(retryRes.state, 'pending');
+  assert.equal(retryRes.phase, 'download');
+  assert.ok(retryRes.retryAfterMs >= 7000);
+
+  // Unknown terminal provider statuses across async families return failed/unknown_status instead of endless pending
+  const unknownCases = [
+    ['agnes', json({ status: 'error', message: 'moderation failed' })],
+    ['ark', json({ status: 'rejected' })],
+    ['xai', json({ status: 'moderation_failed' })],
+    ['minimax', json({ task: { status: 'rejected' } })],
+    ['newapi', json({ data: { status: 'MODERATION_FAILED' } })],
+    ['novita', json({ task: { status: 'TASK_STATUS_REJECTED', reason: 'blocked' } })],
+  ];
+  for (const [vendor, resp] of unknownCases) {
+    const h = await harness(vendor, [resp]);
+    const res = outcome(await h.adapters.video.poll({ version: 1, data: { id: 'task-u', model: 'm' } }, h.ctx));
+    assert.equal(res.state, 'failed', vendor);
+    assert.equal(res.error.code, 'unknown_status', vendor);
+  }
+});
+
+await test('H4, M1, L1, L2: SSRF BlockList, ref.path containment, byte caps, StepFun .part cleanup, and Google x-goog-api-key scoping', async () => {
+  const { createServer } = await import('node:http');
+  const { readdir } = await import('node:fs/promises');
+  const { runtime } = await import('../runtime.mjs');
+  const stagingDir = await mkdtemp(path.join(scratch, 'sec-h4-'));
+  const workspaceDir = await mkdtemp(path.join(scratch, 'ws-h4-'));
+  const outsideDir = await mkdtemp(path.join(scratch, 'outside-h4-'));
+  const outsideFile = path.join(outsideDir, 'secret.txt');
+  await writeFile(outsideFile, 'TOP-SECRET');
+
+  // Spin up two local servers: baseServer simulates local ComfyUI, internalServer simulates private SSRF target
+  const baseServer = createServer((req, res) => {
+    if (req.url === '/ok.png') { res.writeHead(200, { 'content-type': 'image/png' }); res.end(png); }
+    else if (req.url === '/redir-internal') { res.writeHead(302, { location: `${internalUrl}/admin` }); res.end(); }
+    else { res.writeHead(404); res.end(); }
+  });
+  const internalServer = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.end('INTERNAL-ADMIN-SECRET');
+  });
+  const listen = (srv) => new Promise((resolve, reject) => {
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${srv.address().port}`));
+  });
+  const close = (srv) => new Promise((resolve) => { srv.close(resolve); srv.closeAllConnections(); });
+  let baseUrl;
+  let internalUrl;
+  try {
+    baseUrl = await listen(baseServer);
+    internalUrl = await listen(internalServer);
+    const rt = await runtime({
+      signal: new AbortController().signal,
+      settings: { baseUrl, apiKey: 'LOCAL_KEY' },
+      stagingDir,
+      workspaceRoot: workspaceDir,
+    });
+    // Provider's own configured local baseUrl remains allowed (e.g. local ComfyUI)
+    const ownLocal = await rt.download(`${baseUrl}/ok.png`, 'ok.png', 'image');
+    assert.equal(ownLocal.complete, true);
+    // External ref.url targeting loopback/metadata is blocked
+    await assert.rejects(() => rt.bytes({ url: `${internalUrl}/admin` }), (err) => err.code === 'ssrf_blocked');
+    await assert.rejects(() => rt.bytes({ url: 'http://169.254.169.254/latest/meta-data/' }), (err) => err.code === 'ssrf_blocked');
+    await assert.rejects(() => rt.bytes({ url: 'http://[::ffff:127.0.0.1]/admin' }), (err) => err.code === 'ssrf_blocked');
+    // Cross-origin redirect from local baseUrl to a different loopback origin is blocked
+    await assert.rejects(() => rt.download(`${baseUrl}/redir-internal`, 'bad.png', 'image'), (err) => err.code === 'ssrf_blocked');
+    // ref.path outside workspaceRoot/stagingDir is rejected via realpath containment
+    await assert.rejects(() => rt.bytes({ path: outsideFile }), (err) => err.code === 'path_outside_workspace');
+  } finally {
+    await Promise.all([close(baseServer), close(internalServer)]);
+  }
+
+  // M1: streaming byte cap rejects oversized payloads before buffering
+  const capRt = await runtime(
+    { signal: new AbortController().signal, settings: { baseUrl: 'https://api.example.test/v1', apiKey: 'K' }, stagingDir },
+    async () => new Response(Buffer.alloc(2048, 0x41), { headers: { 'content-type': 'application/octet-stream' } }),
+  );
+  await assert.rejects(() => capRt.bytes({ url: 'https://cdn.example.test/big.bin' }, { maxBytes: 512 }), (err) => err.code === 'payload_too_large');
+  await assert.rejects(() => capRt.download('https://cdn.example.test/big.mp4', 'big.mp4', 'video', {}, undefined, { maxBytes: 512 }), (err) => err.code === 'payload_too_large');
+
+  // L1: StepFun SSE error cleans up unique .part-<uuid> temp file and maps policy error
+  const stepH = await harness('stepfun', [
+    sse([{ type: 'speech.audio.error', code: 'content_policy', message: 'Blocked by safety policy' }]),
+  ]);
+  const stepRes = outcome(await stepH.adapters.speech.submit(speech({ options: { stream_format: 'sse' } }), stepH.ctx));
+  assert.equal(stepRes.state, 'failed');
+  assert.equal(stepRes.error.code, 'content_policy');
+  assert.equal(stepRes.error.submission, 'rejected');
+  const leftover = (await readdir(stepH.ctx.stagingDir)).filter((f) => f.includes('.part'));
+  assert.deepEqual(leftover, []);
+
+  // L2: Google does NOT send x-goog-api-key when downloading from a third-party fileUri/video.uri origin
+  const googH = await harness('google', [
+    json({
+      done: true,
+      response: { generateVideoResponse: { generatedSamples: [{ video: { uri: 'https://thirdparty.example.test/video.mp4' } }] } },
+    }),
+    binary(),
+  ]);
+  const googRes = outcome(await googH.adapters.video.poll({ version: 1, data: { id: 'operations/op-1', model: 'veo-3.1-generate-preview' } }, googH.ctx));
+  assert.equal(googRes.state, 'complete');
+  assert.equal(new Headers(googH.calls[1].headers).get('x-goog-api-key'), null);
+});
+
+await test('F3: pinnedHttpFetch eliminates DNS-rebinding TOCTOU (single DNS lookup per hop, pinned IP connect, socket IP guard)', async () => {
+  const { createServer } = await import('node:http');
+  const { runtime, pinnedHttpFetch } = await import('../runtime.mjs');
+  const stagingDir = await mkdtemp(path.join(scratch, 'sec-f3-'));
+  let seenHostHeader = null;
+  const server = createServer((req, res) => {
+    seenHostHeader = req.headers.host;
+    res.writeHead(200, { 'content-type': 'application/octet-stream' });
+    res.end(Buffer.from('PINNED-OK'));
+  });
+  const port = await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve(server.address().port));
+  });
+  try {
+    // 1) pinnedHttpFetch connects directly to pinnedRecord WITHOUT resolving the fake hostname via OS DNS,
+    //    preserves Host header, and blocks private socket targets when allowPrivateConnect is false (default).
+    await assert.rejects(
+      () =>
+        pinnedHttpFetch(new URL(`http://rebind.invalid:${port}/asset.bin`), {
+          pinnedRecord: { address: '127.0.0.1', family: 4 },
+        }),
+      (err) => err.code === 'ssrf_blocked',
+    );
+    const okRes = await pinnedHttpFetch(new URL(`http://rebind.invalid:${port}/asset.bin`), {
+      pinnedRecord: { address: '127.0.0.1', family: 4 },
+      allowPrivateConnect: true,
+    });
+    assert.equal(okRes.status, 200);
+    assert.equal(await okRes.text(), 'PINNED-OK');
+    assert.equal(seenHostHeader, `rebind.invalid:${port}`);
+
+    // 2) runtime() resolves DNS at most ONCE per hop (never double-resolves on redirect or connect)
+    //    and blocks a host if ANY returned DNS record is private/loopback.
+    let lookupCalls = 0;
+    const mixedDnsRt = await runtime(
+      { signal: new AbortController().signal, settings: { baseUrl: 'https://api.example.test/v1', apiKey: 'K' }, stagingDir },
+      globalThis.fetch,
+      false,
+      {
+        dnsLookup: async () => {
+          lookupCalls += 1;
+          return [
+            { address: '93.184.216.34', family: 4 },
+            { address: '127.0.0.1', family: 4 },
+          ];
+        },
+      },
+    );
+    await assert.rejects(
+      () => mixedDnsRt.bytes({ url: 'http://rebind.example.test/secret.bin' }),
+      (err) => err.code === 'ssrf_blocked',
+    );
+    assert.equal(lookupCalls, 1);
+
+    // 3) Single DNS lookup per hop even on redirect chain (no redundant pre+post assertPublicUrl)
+    const hopCounts = new Map();
+    const redirRt = await runtime(
+      { signal: new AbortController().signal, settings: { baseUrl: 'https://api.example.test/v1', apiKey: 'K' }, stagingDir },
+      async (url) => {
+        if (url === 'https://hop1.example.test/start') {
+          return new Response(null, { status: 302, headers: { location: 'https://hop2.example.test/final.png' } });
+        }
+        return new Response(png, { status: 200, headers: { 'content-type': 'image/png' } });
+      },
+      false,
+      {
+        resolveDns: true,
+        dnsLookup: async (host) => {
+          const count = (hopCounts.get(host) || 0) + 1;
+          hopCounts.set(host, count);
+          // Second lookup for same host simulates a DNS rebind to 127.0.0.1 — must never be called!
+          if (count > 1) return [{ address: '127.0.0.1', family: 4 }];
+          return [{ address: '93.184.216.34', family: 4 }];
+        },
+      },
+    );
+    const redirBytes = await redirRt.bytes({ url: 'https://hop1.example.test/start' });
+    assert.equal(redirBytes.data.length, png.length);
+    assert.equal(hopCounts.get('hop1.example.test'), 1);
+    assert.equal(hopCounts.get('hop2.example.test'), 1);
+  } finally {
+    await new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); });
+  }
 });

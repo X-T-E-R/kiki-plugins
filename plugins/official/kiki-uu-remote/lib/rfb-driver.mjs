@@ -521,6 +521,28 @@ function normalizeRfbTarget(targetOrId) {
  * Unified RFB 3.8 driver backed by vendored `rfb2@1.1.0` (MIT, 0 runtime deps).
  * Supports both PVE VNC-over-SSH (`pve:<ssh_host>:<vmid>`) and direct/SSH-tunneled VNC (`vnc:<host>:<port>`).
  */
+export const MAX_RFB_DIMENSION = 8192;
+export const MAX_RFB_PIXELS = 33_554_432;
+
+export function assertSafeRfbDimensions(width, height, targetId = 'rfb') {
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width < 1 ||
+    height < 1 ||
+    width > MAX_RFB_DIMENSION ||
+    height > MAX_RFB_DIMENSION ||
+    width * height > MAX_RFB_PIXELS
+  ) {
+    throw Object.assign(
+      new Error(
+        `RFB framebuffer geometry ${width}×${height} for ${targetId} exceeds safe limits (${MAX_RFB_DIMENSION} max side, ${MAX_RFB_PIXELS} max pixels)`,
+      ),
+      { code: 'rfb_geometry_exceeded' },
+    );
+  }
+}
+
 export function createRfbDriver({
   connectFn = rfbConnect,
   spawnProcess = spawn,
@@ -531,8 +553,10 @@ export function createRfbDriver({
   heartbeatIntervalMs = DEFAULT_HEARTBEAT_INTERVAL_MS,
   nowFn = Date.now,
 } = {}) {
+  let disposed = false;
   const sessionsById = new Map();
   const connectFlights = new Map();
+  const connectFlightControllers = new Map();
   const passwordsByTargetId = new Map(); // In-memory only; NEVER persisted or logged.
   const subscribersByTargetId = new Map();
   const clipboardSubscribersByTargetId = new Map();
@@ -784,7 +808,35 @@ export function createRfbDriver({
   async function openSession(target, { signal } = {}) {
     let stream = null;
     let proc = null;
+    let client = null;
     let password;
+
+    const cleanupPartial = () => {
+      if (client) {
+        try { client.destroy(); } catch {}
+        client = null;
+      }
+      if (stream) {
+        try { stream.destroy(); } catch {}
+        stream = null;
+      }
+      if (proc) {
+        killProcessTree(proc);
+        proc = null;
+      }
+    };
+
+    const assertActive = () => {
+      if (disposed || signal?.aborted) {
+        cleanupPartial();
+        throw (
+          signal?.reason ||
+          Object.assign(new Error(`RFB connect aborted for ${target.id}`), { name: 'AbortError' })
+        );
+      }
+    };
+
+    assertActive();
 
     if (target.kind === 'pve') {
       const bridge = await openSshRfbStream(target, { timeoutMs: connectTimeoutMs, signal });
@@ -800,6 +852,8 @@ export function createRfbDriver({
       }
     }
 
+    assertActive();
+
     const connectOpts = {
       ...(stream ? { stream } : { host: target.host, port: target.port }),
       ...(password !== undefined ? { password } : {}),
@@ -811,14 +865,10 @@ export function createRfbDriver({
       ...(signal ? { signal } : {}),
     };
 
-    let client;
     try {
       client = await connectFn(connectOpts);
     } catch (err) {
-      if (stream) {
-        try { stream.destroy(); } catch {}
-      }
-      if (proc) killProcessTree(proc);
+      cleanupPartial();
       const code = err?.code;
       const safeMsg = redactSecret(err?.message || String(err), password);
       if (target.kind === 'vnc' && (code === 'AUTH_REQUIRED' || code === 'AUTH_FAILED')) {
@@ -828,6 +878,15 @@ export function createRfbDriver({
         throw Object.assign(new Error(hint), { code: code === 'AUTH_REQUIRED' ? 'vnc_auth_required' : 'vnc_auth_failed' });
       }
       throw new Error(`RFB connect failed for ${target.id}: ${safeMsg}`);
+    }
+
+    assertActive();
+
+    try {
+      assertSafeRfbDimensions(client.width, client.height, target.id);
+    } catch (err) {
+      cleanupPartial();
+      throw err;
     }
 
     const fb = Framebuffer.attach(client);
@@ -1049,6 +1108,12 @@ export function createRfbDriver({
     });
 
     client.on('resize', ({ width, height, screens }) => {
+      try {
+        assertSafeRfbDimensions(width, height, target.id);
+      } catch {
+        teardownSession(target.id, { markNeedsRelease: true });
+        return;
+      }
       const dims = { width, height, screens };
       for (const fn of [...resizeListeners]) {
         try { fn(target.id, dims); } catch {}
@@ -1097,6 +1162,16 @@ export function createRfbDriver({
       session.heartbeatTimer.unref?.();
     }
 
+    if (disposed || signal?.aborted) {
+      try { client.destroy(); } catch {}
+      if (stream) { try { stream.destroy(); } catch {} }
+      if (proc) killProcessTree(proc);
+      throw (
+        signal?.reason ||
+        Object.assign(new Error(`RFB connect aborted for ${target.id}`), { name: 'AbortError' })
+      );
+    }
+
     sessionsById.set(target.id, session);
 
     // Wait briefly for the first framebuffer update so width/height/pixels and capabilities settle.
@@ -1105,6 +1180,14 @@ export function createRfbDriver({
         initialFramePromise,
         sleep(initialFrameTimeoutMs, signal).catch(() => {}),
       ]);
+    }
+
+    if (disposed || signal?.aborted) {
+      teardownSession(target.id, { markNeedsRelease: false });
+      throw (
+        signal?.reason ||
+        Object.assign(new Error(`RFB connect aborted for ${target.id}`), { name: 'AbortError' })
+      );
     }
 
     // D2.3: After unexpected disconnect/reconnect, conservatively release modifier keys & pointer buttons (idempotent).
@@ -1116,6 +1199,9 @@ export function createRfbDriver({
   }
 
   async function ensureConnected(targetOrId, { signal } = {}) {
+    if (disposed) {
+      throw Object.assign(new Error('RFB driver has been disposed.'), { name: 'AbortError' });
+    }
     const target = normalizeRfbTarget(targetOrId);
     const existing = sessionsById.get(target.id);
     if (existing && !existing.closed && existing.client?.connected) {
@@ -1127,9 +1213,17 @@ export function createRfbDriver({
     if (connectFlights.has(target.id)) {
       return connectFlights.get(target.id);
     }
-    const flight = openSession(target, { signal }).finally(() => {
+    const flightController = new AbortController();
+    const combinedSignal = signal
+      ? AbortSignal.any([signal, flightController.signal])
+      : flightController.signal;
+    connectFlightControllers.set(target.id, flightController);
+    const flight = openSession(target, { signal: combinedSignal }).finally(() => {
       if (connectFlights.get(target.id) === flight) {
         connectFlights.delete(target.id);
+      }
+      if (connectFlightControllers.get(target.id) === flightController) {
+        connectFlightControllers.delete(target.id);
       }
     });
     connectFlights.set(target.id, flight);
@@ -1297,6 +1391,7 @@ export function createRfbDriver({
     const fb = session.framebuffer;
     const width = Math.max(1, fb.width);
     const height = Math.max(1, fb.height);
+    assertSafeRfbDimensions(width, height, session.id);
     const rawRgba = fb.toRgba(session.client.colorMap);
     const data = new Uint8Array(rawRgba.buffer, rawRgba.byteOffset, rawRgba.byteLength);
     return {
@@ -1883,6 +1978,7 @@ export function createRfbDriver({
     const fb = session.framebuffer;
     const width = Math.max(1, fb.width || session.client.width || 1024);
     const height = Math.max(1, fb.height || session.client.height || 768);
+    assertSafeRfbDimensions(width, height, session.id);
     if (session.frameSeq === 0) session.frameSeq = 1;
     const rgba = fb.toRgba(session.client.colorMap);
     const packet = packDirtyRectFrame({
@@ -2022,15 +2118,27 @@ export function createRfbDriver({
 
   async function disconnectTarget(targetOrId) {
     const target = normalizeRfbTarget(targetOrId);
+    const flightAc = connectFlightControllers.get(target.id);
+    if (flightAc) {
+      connectFlightControllers.delete(target.id);
+      try { flightAc.abort(Object.assign(new Error(`RFB target ${target.id} disconnected`), { name: 'AbortError' })); } catch {}
+    }
     teardownSession(target.id, { markNeedsRelease: false });
     needsConservativeRelease.delete(target.id);
     return { ok: true, id: target.id };
   }
 
   async function dispose() {
+    disposed = true;
+    const disposeErr = Object.assign(new Error('RFB driver disposed'), { name: 'AbortError' });
+    for (const [id, ac] of [...connectFlightControllers.entries()]) {
+      connectFlightControllers.delete(id);
+      try { ac.abort(disposeErr); } catch {}
+    }
     for (const id of [...sessionsById.keys()]) {
       teardownSession(id, { markNeedsRelease: false });
     }
+    connectFlights.clear();
     passwordsByTargetId.clear();
     subscribersByTargetId.clear();
     clipboardSubscribersByTargetId.clear();

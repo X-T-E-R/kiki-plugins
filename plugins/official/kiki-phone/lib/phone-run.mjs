@@ -1,4 +1,6 @@
-import { access, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { execFile, spawn } from 'node:child_process';
@@ -16,6 +18,11 @@ import { nodeExecutable } from './node-executable.mjs';
 import { isHyperOsBottomEdgeZone } from './scrcpy-stream.mjs';
 import { createRemoteLeaseStore } from './remote-lease.mjs';
 import {
+  buildSafeWorkerEnv,
+  createPermissionSandboxRunner,
+  runScriptInVmSandbox,
+} from './script-sandbox.mjs';
+import {
   sampleGaussian,
   samplePointInBox,
   buildHumanTapKeyframes,
@@ -32,9 +39,120 @@ export {
   resolveDirectionEndpoints,
   sampleHumanDelayMs,
 } from './human-input.mjs';
+export { buildSafeWorkerEnv } from './script-sandbox.mjs';
 
 export const WARM_WORKER_IDLE_TTL_MS = 5 * 60_000;
+export const DEFAULT_MAX_WARM_WORKERS = 8;
 export const phoneLeaseStore = createRemoteLeaseStore();
+
+const MDNS_ADB_ALIAS_RE = /^adb-([A-Za-z0-9._-]+)-[A-Za-z0-9]+\._adb-tls-connect\._tcp\.?$/i;
+
+function isPathWithin(file, root) {
+  const rel = path.relative(root, file);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+async function resolveCanonicalTargetPath(candidatePath) {
+  const resolved = path.resolve(candidatePath);
+  const parts = [];
+  let cursor = resolved;
+  while (true) {
+    try {
+      const real = await realpath(cursor);
+      return parts.length ? path.join(real, ...parts.reverse()) : real;
+    } catch (err) {
+      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') throw err;
+      const parent = path.dirname(cursor);
+      if (parent === cursor) return resolved;
+      parts.push(path.basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
+export async function resolveSafeScreenshotPath(rawPath, shotDir) {
+  if (rawPath === undefined || rawPath === null || rawPath === '') return undefined;
+  if (typeof rawPath !== 'string' || rawPath.includes('\0') || /^[A-Za-z]:[^\\/]/.test(rawPath)) {
+    throw Object.assign(new Error('Screenshot path must be a valid unambiguous path'), {
+      name: 'SecurityError',
+      code: 'ERR_SANDBOX_PATH_DENIED',
+    });
+  }
+  await mkdir(shotDir, { recursive: true });
+  const allowedRoots = [];
+  for (const root of [shotDir, os.tmpdir()]) {
+    try {
+      allowedRoots.push(await realpath(root));
+    } catch {}
+  }
+  const baseRoot = allowedRoots[0] || path.resolve(shotDir);
+  const candidate = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseRoot, rawPath);
+  const canonical = await resolveCanonicalTargetPath(candidate);
+  if (!allowedRoots.some((root) => isPathWithin(canonical, root))) {
+    throw Object.assign(
+      new Error(`Screenshot path "${rawPath}" is outside allowed directories (shotDir / tmpdir)`),
+      { name: 'SecurityError', code: 'ERR_SANDBOX_PATH_DENIED' },
+    );
+  }
+  return canonical;
+}
+
+export function parseAdbDevicesList(stdout) {
+  const entries = [];
+  for (const rawLine of String(stdout || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('List of devices') || line.startsWith('*')) continue;
+    const parts = line.split(/\s+/);
+    if (parts.length < 2) continue;
+    const [id, state, ...rest] = parts;
+    const props = {};
+    for (const token of rest) {
+      const idx = token.indexOf(':');
+      if (idx > 0) props[token.slice(0, idx)] = token.slice(idx + 1);
+    }
+    entries.push({
+      id,
+      state,
+      transportId: props.transport_id || null,
+      model: props.model || null,
+      device: props.device || null,
+      product: props.product || null,
+    });
+  }
+  return entries;
+}
+
+export function extractCanonicalMdnsSerial(rawId) {
+  const match = MDNS_ADB_ALIAS_RE.exec(String(rawId || '').trim());
+  return match ? match[1] : null;
+}
+
+function canBindLoopbackPort(port) {
+  return new Promise((resolve) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.once('error', () => resolve(false));
+    srv.listen(port, '127.0.0.1', () => {
+      srv.close(() => resolve(true));
+    });
+  });
+}
+
+async function allocateFreeLoopbackPort(preferredPort, usedPorts) {
+  if (Number.isInteger(preferredPort) && preferredPort > 0 && !usedPorts.has(preferredPort)) {
+    if (await canBindLoopbackPort(preferredPort)) return preferredPort;
+  }
+  return await new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      srv.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
+}
 
 const defaultExecuteAdb = execAdb;
 const locatorTapHooks = new WeakMap();
@@ -650,7 +768,8 @@ export async function executePhoneScript({
     }
 
     if (support.leaseStore) {
-      const gate = support.leaseStore.checkAgentAllowed(selected, { overrideHumanTakeover });
+      // Agent tool calls may never silently bypass a human-held takeover lock.
+      const gate = support.leaseStore.checkAgentAllowed(selected, { overrideHumanTakeover: false });
       if (!gate.allowed) {
         return { isError: true, output: JSON.stringify(gate) };
       }
@@ -681,19 +800,72 @@ export async function executePhoneScript({
       rng: support.rng,
       env: support.env ?? process.env,
     });
+    const shotDir = path.join(dataDir, 'shots');
     const log = (...values) => output.push({ type: 'text', text: formatWithOptions({ depth: null, maxArrayLength: null, maxStringLength: null, colors: false }, ...values) });
-    const snapshot = async () => screen.viewTree();
+    const guardedScreen = new Proxy(screen, {
+      get(target, prop) {
+        if (prop === 'screenshot') {
+          return async (options = {}) => {
+            const safeOptions = options && typeof options === 'object' ? { ...options } : {};
+            if (safeOptions.path !== undefined) {
+              safeOptions.path = await resolveSafeScreenshotPath(safeOptions.path, shotDir);
+            }
+            return target.screenshot(safeOptions);
+          };
+        }
+        const value = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const snapshot = async () => guardedScreen.viewTree();
     const screenshot = async (options = {}) => {
-      const { attach = true, ...rest } = options;
-      const bytes = await screen.screenshot({ ...rest, format: 'png' });
+      const { attach = true, ...rest } = options || {};
+      const safePath = rest.path !== undefined ? await resolveSafeScreenshotPath(rest.path, shotDir) : undefined;
+      const callOpts = safePath !== undefined ? { ...rest, path: safePath, format: 'png' } : { ...rest, format: 'png' };
+      const bytes = await screen.screenshot(callOpts);
       if (attach !== false) {
         output.push({ type: 'image_url', imageUrl: { url: `data:image/png;base64,${bytes.toString('base64')}` } });
       }
-      return { bytes: bytes.length, mimeType: 'image/png', path: rest.path };
+      return { bytes: bytes.length, mimeType: 'image/png', path: safePath };
     };
-    const execute = new (Object.getPrototypeOf(async function () {}).constructor)('device', 'screen', 'expect', 'snapshot', 'screenshot', 'console', script);
     context.signal?.throwIfAborted();
-    const result = await execute(device, screen, sdk.expect, snapshot, screenshot, { log, info: log, warn: log, error: log });
+    let result;
+    const useProcessSandbox = !support.sdk && !support.driverModule;
+    let ephemeralSandbox = null;
+    try {
+      if (useProcessSandbox) {
+        const sandbox = warmState
+          ? (warmState.sandbox || (warmState.sandbox = createPermissionSandboxRunner({ nodePath: process.execPath, shotDir })))
+          : (ephemeralSandbox = createPermissionSandboxRunner({ nodePath: process.execPath, shotDir }));
+        result = await sandbox.run({
+          script,
+          device,
+          screen: guardedScreen,
+          expect: sdk.expect,
+          snapshot,
+          screenshot,
+          onLog: (text) => output.push({ type: 'text', text }),
+          execPath: process.execPath,
+          mobilecliPort: workerPort,
+          signal: context.signal,
+        });
+      } else {
+        result = await runScriptInVmSandbox({
+          script,
+          device,
+          screen: guardedScreen,
+          expect: sdk.expect,
+          snapshot,
+          screenshot,
+          consoleApi: { log, info: log, warn: log, error: log },
+          shotDir,
+          execPath: process.execPath,
+          mobilecliPort: workerPort,
+        });
+      }
+    } finally {
+      ephemeralSandbox?.dispose();
+    }
     output.unshift({ type: 'text', text: JSON.stringify({ device: selected, platform, result: result ?? null }) });
     return { output };
   } catch (error) {
@@ -729,32 +901,47 @@ function selectedKeyFromArgs({ deviceId, requested, platform }) {
 
 export function createPhoneScriptRunner({
   executeFile: customExecuteFile,
+  executeAdb: customExecuteAdb,
   spawnWorker = spawn,
   resolveNode = nodeExecutable,
   dataDir,
   leaseStore = phoneLeaseStore,
   idleTtlMs = WARM_WORKER_IDLE_TTL_MS,
   basePort = DEFAULT_MOBILECLI_PORT + 10,
+  maxWarmWorkers = DEFAULT_MAX_WARM_WORKERS,
 } = {}) {
   const runningBySerial = new Map();
   const warmWorkers = new Map();
+  const usedPorts = new Set();
   const serialPortSlots = new Map();
+  const adbDevicesCache = { at: 0, entries: null };
+  const serialAliasCache = new Map(); // rawId -> { canonical, at }
   let nextSlotOffset = 0;
   let reqSeq = 0;
   const lifetime = new AbortController();
 
-  function allocateSlotPort(serialKey) {
-    if (serialKey === '__default__') return DEFAULT_MOBILECLI_PORT;
-    if (!serialPortSlots.has(serialKey)) {
-      serialPortSlots.set(serialKey, basePort + (nextSlotOffset++ % 48));
+  async function allocateSlotPort(serialKey) {
+    if (serialKey === '__default__' && !usedPorts.has(DEFAULT_MOBILECLI_PORT)) {
+      if (await canBindLoopbackPort(DEFAULT_MOBILECLI_PORT)) {
+        usedPorts.add(DEFAULT_MOBILECLI_PORT);
+        return DEFAULT_MOBILECLI_PORT;
+      }
     }
-    return serialPortSlots.get(serialKey);
+    const previous = serialPortSlots.get(serialKey);
+    const preferred = previous && !usedPorts.has(previous)
+      ? previous
+      : basePort + nextSlotOffset++;
+    const port = await allocateFreeLoopbackPort(preferred, usedPorts);
+    usedPorts.add(port);
+    serialPortSlots.set(serialKey, port);
+    return port;
   }
 
   function evictWarmWorker(poolKey, kill = true) {
     const entry = warmWorkers.get(poolKey);
     if (!entry) return;
     warmWorkers.delete(poolKey);
+    usedPorts.delete(entry.port);
     clearTimeout(entry.idleTimer);
     if (kill) {
       killWorkerProcessTree(entry.proc);
@@ -762,6 +949,7 @@ export function createPhoneScriptRunner({
   }
 
   function touchWarmWorkerIdle(poolKey, entry) {
+    entry.lastUsedAt = Date.now();
     clearTimeout(entry.idleTimer);
     if (idleTtlMs > 0) {
       entry.idleTimer = setTimeout(() => {
@@ -769,6 +957,71 @@ export function createPhoneScriptRunner({
       }, idleTtlMs);
       entry.idleTimer.unref?.();
     }
+  }
+
+  async function listOnlineAdbDevices(effectiveDataDir, adbPath, signal) {
+    const now = Date.now();
+    if (!customExecuteAdb && adbDevicesCache.entries && now - adbDevicesCache.at < 2000) {
+      return adbDevicesCache.entries;
+    }
+    const runner = customExecuteAdb || defaultExecuteAdb;
+    const adbBin = adbPath || (customExecuteAdb ? 'adb' : await findAdb({ dataDir: effectiveDataDir }));
+    if (!adbBin) return null;
+    try {
+      const { stdout } = await runner(adbBin, ['devices', '-l'], {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 2_500,
+        maxBuffer: 1024 * 1024,
+        signal,
+      });
+      const online = parseAdbDevicesList(stdout).filter((item) => item.state === 'device');
+      adbDevicesCache.at = now;
+      adbDevicesCache.entries = online;
+      return online;
+    } catch {
+      return null;
+    }
+  }
+
+  async function canonicalizeAndroidSerial(rawId, onlineDevices, effectiveDataDir, adbPath, signal) {
+    const trimmed = String(rawId || '').trim();
+    if (!trimmed || trimmed === '__default__') return trimmed;
+    const mdnsSerial = extractCanonicalMdnsSerial(trimmed);
+    if (mdnsSerial) return mdnsSerial;
+    const cached = serialAliasCache.get(trimmed);
+    if (!customExecuteAdb && cached && Date.now() - cached.at < 10_000) {
+      return cached.canonical;
+    }
+    const entry = Array.isArray(onlineDevices) ? onlineDevices.find((d) => d.id === trimmed) : null;
+    // Resolve TCP/IP aliases (e.g. 192.168.1.5:5555) or mDNS aliases to their canonical hardware serial or transport_id.
+    const needsSerialLookup = trimmed.includes(':') || trimmed.includes('._adb-tls-') || Boolean(entry?.transportId);
+    if (needsSerialLookup && (customExecuteAdb || entry)) {
+      const runner = customExecuteAdb || defaultExecuteAdb;
+      const adbBin = adbPath || (customExecuteAdb ? 'adb' : await findAdb({ dataDir: effectiveDataDir }));
+      if (adbBin) {
+        try {
+          const { stdout } = await runner(adbBin, ['-s', trimmed, 'shell', 'getprop', 'ro.serialno'], {
+            encoding: 'utf8',
+            windowsHide: true,
+            timeout: 1_500,
+            maxBuffer: 64 * 1024,
+            signal,
+          });
+          const hwSerial = String(stdout || '').trim().split(/\r?\n/)[0]?.trim();
+          if (hwSerial && /^[A-Za-z0-9._-]+$/.test(hwSerial)) {
+            serialAliasCache.set(trimmed, { canonical: hwSerial, at: Date.now() });
+            return hwSerial;
+          }
+        } catch {}
+      }
+      if (entry?.transportId) {
+        const canonical = `transport:${entry.transportId}`;
+        serialAliasCache.set(trimmed, { canonical, at: Date.now() });
+        return canonical;
+      }
+    }
+    return trimmed;
   }
 
   async function acquireWarmWorker(poolKey, effectiveDataDir, serialKey, adbPath) {
@@ -779,11 +1032,28 @@ export function createPhoneScriptRunner({
     }
     evictWarmWorker(poolKey, true);
 
+    if (warmWorkers.size >= maxWarmWorkers) {
+      let victimKey = null;
+      let victimAt = Infinity;
+      for (const [k, w] of warmWorkers.entries()) {
+        if (!w.pending && (w.lastUsedAt ?? 0) < victimAt) {
+          victimAt = w.lastUsedAt ?? 0;
+          victimKey = k;
+        }
+      }
+      if (victimKey) {
+        evictWarmWorker(victimKey, true);
+      } else {
+        throw new Error(`Maximum concurrent phone workers reached (${maxWarmWorkers}). Wait for an active phone_run call to complete.`);
+      }
+    }
+
     const node = await resolveNode();
-    const port = allocateSlotPort(serialKey);
-    const workerEnv = { ...process.env };
-    if (effectiveDataDir) workerEnv.KIKI_PHONE_DATA_DIR = effectiveDataDir;
-    if (adbPath) workerEnv.KIKI_PHONE_ADB_PATH = adbPath;
+    const port = await allocateSlotPort(serialKey);
+    const workerEnv = buildSafeWorkerEnv(process.env, {
+      ...(effectiveDataDir ? { KIKI_PHONE_DATA_DIR: effectiveDataDir } : {}),
+      ...(adbPath ? { KIKI_PHONE_ADB_PATH: adbPath } : {}),
+    });
 
     const proc = spawnWorker(
       node,
@@ -807,6 +1077,7 @@ export function createPhoneScriptRunner({
       port,
       proc,
       idleTimer: null,
+      lastUsedAt: Date.now(),
       pending: null,
       getStderr: () => stderrTail,
     };
@@ -824,6 +1095,7 @@ export function createPhoneScriptRunner({
       if (warmWorkers.get(poolKey) === entry) {
         warmWorkers.delete(poolKey);
       }
+      usedPorts.delete(entry.port);
       clearTimeout(entry.idleTimer);
       if (entry.pending) {
         const current = entry.pending;
@@ -881,29 +1153,9 @@ export function createPhoneScriptRunner({
           await leaseStore.ensureLoaded(effectiveDataDir);
         }
 
-        const serialKey = (syncSerialKey === '__default__' && !customExecuteFile)
+        const rawSerialKey = (syncSerialKey === '__default__' && !customExecuteFile)
           ? await resolveEffectiveSerialKey(args, effectiveDataDir)
           : syncSerialKey;
-
-        if (serialKey !== syncSerialKey) {
-          if (runningBySerial.has(serialKey)) {
-            return {
-              isError: true,
-              output: `A phone script is already running on device ${serialKey}. Wait for it to finish or pass deviceId for a different phone.`,
-            };
-          }
-          claimedKeys.add(serialKey);
-          runningBySerial.set(serialKey, reservation);
-        }
-
-        if (serialKey !== '__default__' && leaseStore) {
-          const gate = leaseStore.checkAgentAllowed(serialKey, {
-            overrideHumanTakeover: Boolean(args?.overrideHumanTakeover),
-          });
-          if (!gate.allowed) {
-            return { isError: true, output: JSON.stringify(gate) };
-          }
-        }
 
         const baseSignal = context.signal ? AbortSignal.any([context.signal, lifetime.signal]) : lifetime.signal;
         if (baseSignal.aborted) {
@@ -913,8 +1165,79 @@ export function createPhoneScriptRunner({
           };
         }
 
+        const platform = args?.platform || 'android';
+        let canonicalSerialKey = rawSerialKey;
+
+        // Verify deviceId against online ADB devices and canonicalize aliases BEFORE spawning any warm worker.
+        if (!customExecuteFile && platform === 'android' && rawSerialKey !== '__default__') {
+          const hasRealCli = effectiveDataDir
+            ? await access(await mobilecliBinary(effectiveDataDir)).then(() => true, () => false)
+            : false;
+          const shouldCheckAdb = Boolean(customExecuteAdb) || hasRealCli;
+          const onlineDevices = shouldCheckAdb
+            ? await listOnlineAdbDevices(effectiveDataDir, context.settings?.adbPath, baseSignal)
+            : null;
+          if (shouldCheckAdb) {
+            if (!Array.isArray(onlineDevices)) {
+              return {
+                isError: true,
+                output: JSON.stringify({
+                  message: `Could not verify whether Android device ${rawSerialKey} is online via adb devices -l. Check ADB connection before running phone_run.`,
+                  selected: rawSerialKey,
+                  platform,
+                }),
+              };
+            }
+            if (!onlineDevices.some((item) => item.id === rawSerialKey)) {
+              return {
+                isError: true,
+                output: JSON.stringify({
+                  message: `Selected device ${rawSerialKey} is not online. Run android_connection({ action: "devices" }) to check USB/wireless state, or pass an online device id to phone_run.`,
+                  devices: onlineDevices.map((d) => ({ id: d.id, state: 'online' })),
+                  selected: rawSerialKey,
+                  platform,
+                }),
+              };
+            }
+          }
+          canonicalSerialKey = await canonicalizeAndroidSerial(
+            rawSerialKey,
+            onlineDevices,
+            effectiveDataDir,
+            context.settings?.adbPath,
+            baseSignal,
+          );
+        }
+
+        const lockKeysToCheck = new Set([rawSerialKey, canonicalSerialKey]);
+        for (const k of lockKeysToCheck) {
+          if (!claimedKeys.has(k)) {
+            if (runningBySerial.has(k)) {
+              return {
+                isError: true,
+                output: `A phone script is already running on device ${k}. Wait for it to finish or pass deviceId for a different phone.`,
+              };
+            }
+            claimedKeys.add(k);
+            runningBySerial.set(k, reservation);
+          }
+        }
+
+        const serialKey = canonicalSerialKey;
+
+        if (leaseStore) {
+          // Check takeover against both canonical serial and raw alias; agent tools may never bypass human takeover.
+          for (const candidateKey of lockKeysToCheck) {
+            if (candidateKey === '__default__') continue;
+            const gate = leaseStore.checkAgentAllowed(candidateKey, { overrideHumanTakeover: false });
+            if (!gate.allowed) {
+              return { isError: true, output: JSON.stringify(gate) };
+            }
+          }
+        }
+
         abortOp = (serialKey !== '__default__' && leaseStore)
-          ? leaseStore.registerAbortableOp(serialKey, baseSignal, { overrideHumanTakeover: Boolean(args?.overrideHumanTakeover) })
+          ? leaseStore.registerAbortableOp(serialKey, baseSignal, { overrideHumanTakeover: false })
           : { signal: baseSignal, cleanup() {} };
         const signal = abortOp.signal;
 
@@ -922,9 +1245,10 @@ export function createPhoneScriptRunner({
         if (customExecuteFile) {
           const node = await resolveNode();
           return await new Promise((resolve) => {
-            const workerEnv = { ...process.env };
-            if (dataDir) workerEnv.KIKI_PHONE_DATA_DIR = dataDir;
-            if (context.settings?.adbPath) workerEnv.KIKI_PHONE_ADB_PATH = context.settings.adbPath;
+            const workerEnv = buildSafeWorkerEnv(process.env, {
+              ...(dataDir ? { KIKI_PHONE_DATA_DIR: dataDir } : {}),
+              ...(context.settings?.adbPath ? { KIKI_PHONE_ADB_PATH: context.settings.adbPath } : {}),
+            });
             const child = customExecuteFile(node, [fileURLToPath(import.meta.url), '--worker'], {
               signal, timeout: args.timeoutMs || 90_000, maxBuffer: 24 * 1024 * 1024,
               encoding: 'utf8', windowsHide: true,
@@ -939,6 +1263,14 @@ export function createPhoneScriptRunner({
             child.stdin.on('error', () => {});
             child.stdin.end(JSON.stringify(args));
           });
+        }
+
+        // Reject missing runtime before spawning warm worker processes
+        if (effectiveDataDir && !(await runtimeInstalled(effectiveDataDir))) {
+          return {
+            isError: true,
+            output: [{ type: 'text', text: 'Phone script failed: Mobilewright runtime missing. Run phone_prepare first.. Re-observe via snapshot() or screenshot() before retrying any modifying action.' }],
+          };
         }
 
         // Warm per-serial IPC worker pool path (<80ms warm execution)
@@ -1089,6 +1421,8 @@ if (process.argv[2] === '--worker' && process.argv[1] === fileURLToPath(import.m
   const shutdownWarmWorker = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    warmState.sandbox?.dispose?.();
+    warmState.sandbox = null;
     for (const dev of warmState.connectedDevices.values()) {
       await dev.close?.().catch(() => {});
     }

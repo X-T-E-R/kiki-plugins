@@ -1129,3 +1129,28 @@ void test('runProcess rejects immediately on pre-aborted signal without spawning
     { code: 'CANCELLED' },
   );
 });
+
+void test('M2: runProcess timeout and RESULT_TOO_LARGE kill stuck child trees and settle deterministically', async () => {
+  const started = Date.now();
+  await assert.rejects(
+    () =>
+      runProcess(
+        process.execPath,
+        ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"],
+        { timeoutMs: 120, killGraceMs: 400 },
+      ),
+    { code: 'ENGINE_TIMEOUT' },
+  );
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 3000, `Expected bounded timeout settlement, took ${elapsed}ms`);
+
+  await assert.rejects(
+    () =>
+      runProcess(
+        process.execPath,
+        ['-e', "process.stdout.write('x'.repeat(20000)); setInterval(() => {}, 1000);"],
+        { maxBytes: 1024, timeoutMs: 5000, killGraceMs: 400 },
+      ),
+    { code: 'RESULT_TOO_LARGE' },
+  );
+});

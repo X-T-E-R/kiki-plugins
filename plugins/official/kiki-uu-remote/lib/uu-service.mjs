@@ -959,13 +959,13 @@ export function createUuRemoteService({
     }
   }
 
-  async function setTakeover({ targetId, sessionId, active, holder, reason } = {}, context = {}) {
+  async function setTakeover({ targetId, sessionId, active, holder, reason, source = 'agent' } = {}, context = {}) {
     await syncPersistedState(context);
     const rawId = targetId || sessionId || selectedSessionId;
     if (!rawId) {
       const topo = await inspectCombinedTopology(context?.settings ?? {}, context);
       if (topo.sessions.length === 1) {
-        return setTakeover({ sessionId: topo.sessions[0].id, active, holder, reason }, context);
+        return setTakeover({ sessionId: topo.sessions[0].id, active, holder, reason, source }, context);
       }
       throw new Error('Takeover requires a target sessionId (uu:<hwnd>, pve:<ssh_host>:<vmid>, or vnc:<host>:<port>).');
     }
@@ -973,6 +973,19 @@ export function createUuRemoteService({
     const nextActive = Boolean(active);
     const controlledBy = nextActive ? (holder === 'agent' ? 'human' : holder || 'human') : (holder || 'agent');
     const prev = takeoverBySession.get(sid);
+    if (source === 'agent' && !nextActive && prev?.active && prev.controlledBy === 'human') {
+      return {
+        ok: false,
+        status: 409,
+        code: 'human_takeover_active',
+        targetId: sid,
+        sessionId: sid,
+        takeoverActive: true,
+        controlledBy: 'human',
+        reason: prev.reason,
+        message: `Cannot release Human Takeover on "${sid}" from an agent tool while held by the user. Ask the user to release takeover in the Preview Panel.`,
+      };
+    }
     if (prev && prev.active === nextActive && prev.controlledBy === controlledBy && (!reason || prev.reason === String(reason))) {
       return {
         ok: true,
@@ -2428,6 +2441,7 @@ export function createUuRemoteService({
           active: args.active,
           holder: args.active ? 'human' : 'agent',
           reason: args.reason,
+          source: 'agent',
         },
         context,
       );
@@ -2517,7 +2531,7 @@ export function createUuRemoteService({
     };
   }
 
-  async function controlSession(args = {}, context = {}) {
+  async function controlSession(args = {}, context = {}, { fromHumanPanel = false } = {}) {
     const startedAtMs = nowFn();
     await syncPersistedState(context);
     const settings = context?.settings ?? {};
@@ -2637,7 +2651,8 @@ export function createUuRemoteService({
         actions,
         coordinateMode,
         zoomRelative: Boolean(args.zoomRelative),
-        overrideHumanTakeover: Boolean(args.overrideHumanTakeover),
+        // Agent tool calls may never silently bypass a human-held takeover lock; only verified panel actions may.
+        overrideHumanTakeover: Boolean(fromHumanPanel && args.overrideHumanTakeover),
         allowClientHotkey: Boolean(args.allowClientHotkey),
       },
       context,
@@ -3087,7 +3102,7 @@ export function createUuRemoteService({
     };
   }
 
-  async function actOnCuaTarget(body = {}, context = {}) {
+  async function actOnCuaTarget(body = {}, context = {}, { fromHumanPanel = false } = {}) {
     await syncPersistedState(context);
     let session;
     if (body.targetId && isPveTargetId(body.targetId)) {
@@ -3113,7 +3128,7 @@ export function createUuRemoteService({
         actions,
         coordinateMode: body.coordinateMode || 'normalized_1000',
         zoomRelative: Boolean(body.zoomRelative),
-        overrideHumanTakeover: Boolean(body.overrideHumanTakeover),
+        overrideHumanTakeover: Boolean(fromHumanPanel && body.overrideHumanTakeover),
         allowClientHotkey: Boolean(body.allowClientHotkey),
       },
       context,

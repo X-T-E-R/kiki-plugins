@@ -782,8 +782,19 @@ test('key safety blocks Ctrl+Alt client hotkeys and physical cursor displacement
   assert.equal(secondClick.takeoverActive, true);
   assert.equal(state.sentBatches.length, 1, 'SendInput must not run when displacement trips takeover');
 
-  // Releasing takeover restores agent control
-  await service.manageSessions({ action: 'takeover', sessionId: 'uu:24780134', active: false });
+  // Agent tool cannot self-release or override a human-held takeover lock
+  const deniedRelease = await service.manageSessions({ action: 'takeover', sessionId: 'uu:24780134', active: false });
+  assert.equal(deniedRelease.ok, false);
+  assert.equal(deniedRelease.code, 'human_takeover_active');
+  const deniedOverride = await service.controlSession(
+    { sessionId: 'uu:24780134', action: 'click', x: 200, y: 200, observeAfter: false, overrideHumanTakeover: true },
+    { settings: { takeoverThresholdPx: 48 } },
+  );
+  assert.equal(deniedOverride.ok, false);
+  assert.equal(deniedOverride.code, 'human_takeover_active');
+
+  // Releasing takeover via human panel/HTTP route restores agent control
+  await service.setTakeover({ sessionId: 'uu:24780134', active: false, source: 'panel' });
   const thirdClick = await service.controlSession(
     {
       sessionId: 'uu:24780134',
@@ -972,6 +983,50 @@ test('resolveCuaProviderBusDir honors all 5 precedence tiers and loopback bus se
   assert.equal(blockedBody.ok, false);
   assert.equal(blockedBody.code, 'human_takeover_active');
   assert.equal(blockedBody.takeoverActive, true);
+
+  // F2: Provider bus /v1/takeover(active:false) and /v1/act(overrideHumanTakeover:true) with bearer-only MUST be rejected with 409
+  const bearerOnlyOverrideRes = await fetch(`${lease.endpoint}/v1/act`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${lease.authToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      targetId: 'uu:24780134',
+      overrideHumanTakeover: true,
+      actions: [{ kind: 'click', x: 500, y: 500 }],
+    }),
+  });
+  assert.equal(bearerOnlyOverrideRes.status, 409);
+  const bearerOnlyOverrideBody = await bearerOnlyOverrideRes.json();
+  assert.equal(bearerOnlyOverrideBody.code, 'human_takeover_active');
+
+  const bearerOnlyReleaseRes = await fetch(`${lease.endpoint}/v1/takeover`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${lease.authToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ targetId: 'uu:24780134', active: false }),
+  });
+  assert.equal(bearerOnlyReleaseRes.status, 409);
+  const bearerOnlyReleaseBody = await bearerOnlyReleaseRes.json();
+  assert.equal(bearerOnlyReleaseBody.code, 'human_takeover_active');
+
+  // With verified X-Kiki-Human-Panel-Token, panel takeover release succeeds
+  assert.ok(typeof lease.humanPanelToken === 'string' && lease.humanPanelToken.length >= 16);
+  const panelReleaseRes = await fetch(`${lease.endpoint}/v1/takeover`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${lease.authToken}`,
+      'X-Kiki-Human-Panel-Token': lease.humanPanelToken,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ targetId: 'uu:24780134', active: false }),
+  });
+  assert.equal(panelReleaseRes.status, 200);
+  const panelReleaseBody = await panelReleaseRes.json();
+  assert.equal(panelReleaseBody.takeoverActive, false);
 
   // Deactivate/stop removes lease file cleanly
   await bridge.stop();
@@ -1830,10 +1885,17 @@ test('PVE QMP: end-to-end uu_launch, uu_sessions, uu_control, Human Takeover, Li
   assert.equal(blocked.code, 'human_takeover_active');
   assert.equal(blocked.effect, 'refused');
   assert.equal(sentQmpBatches.length, 1);
-  await restartedService.manageSessions({
+  const deniedPveRelease = await restartedService.manageSessions({
     action: 'takeover',
     sessionId: 'pve:pve-lab-node:103',
     active: false,
+  });
+  assert.equal(deniedPveRelease.ok, false);
+  assert.equal(deniedPveRelease.code, 'human_takeover_active');
+  await restartedService.setTakeover({
+    sessionId: 'pve:pve-lab-node:103',
+    active: false,
+    source: 'panel',
   });
 
   // 6. Preview Panel binary stream works natively on PVE session
@@ -2608,7 +2670,7 @@ test('v0.3.0 Frame Audit B4: Human Takeover AbortController aborts in-flight bat
   assert.match(sess.lastHumanSummary[1].summary, /6 chars \+ Enter/);
   assert.match(sess.lastHumanSummary[2].summary, /240/);
 
-  const released = await service.setTakeover({ sessionId: 'uu:24780134', active: false });
+  const released = await service.setTakeover({ sessionId: 'uu:24780134', active: false, source: 'panel' });
   assert.equal(released.takeoverActive, false);
   assert.equal(released.lastHumanSummary.length, 3);
 });
@@ -4070,4 +4132,106 @@ test('v0.4.1 F1 regression: selectSession during in-flight buildRfbKeyframePacke
   assert.ok(coalescedTargets.includes(SESSION_B));
 
   closeStream?.();
+});
+
+test('Track 2 H2, M1, L3: RFB oversized framebuffer rejected before alloc, dispose() aborts in-flight connects, and mshta clipboard uses hex encoding', async (t) => {
+  const net = await import('node:net');
+  const { Framebuffer } = await import('../vendor/rfb2/dist/framebuffer.js');
+  const { createRfbDriver, assertSafeRfbDimensions } = await import('../lib/rfb-driver.mjs');
+
+  // H2: Oversized dimensions rejected before Buffer.alloc
+  assert.throws(() => new Framebuffer(32768, 32768), /exceeds safe limit/);
+  assert.throws(() => new Framebuffer(9000, 100), /exceeds safe limit/);
+  assert.throws(() => new Framebuffer(8192, 8192), /exceeds safe limit/); // 67M px > 33.5M cap
+  assert.throws(() => assertSafeRfbDimensions(8193, 100, 'vnc:test'), /exceeds safe limits/);
+  const okFb = new Framebuffer(16, 16);
+  assert.throws(() => okFb.resize(8192, 8192), /exceeds safe limit/);
+
+  // Real malicious RFB 3.8 server advertising 32768x32768 framebuffer must be rejected during handshake without OOM
+  const evilSockets = new Set();
+  const evilServer = net.createServer((socket) => {
+    evilSockets.add(socket);
+    socket.on('error', () => {});
+    socket.on('close', () => evilSockets.delete(socket));
+    socket.write('RFB 003.008\n');
+    let rx = Buffer.alloc(0);
+    let sentSec = false;
+    let sentOk = false;
+    let sentInit = false;
+    socket.on('data', (chunk) => {
+      rx = Buffer.concat([rx, chunk]);
+      if (!sentSec && rx.length >= 12) {
+        sentSec = true;
+        socket.write(Buffer.from([1, 1])); // 1 security type: None (1)
+      }
+      if (sentSec && !sentOk && rx.length >= 13) {
+        sentOk = true;
+        socket.write(Buffer.from([0, 0, 0, 0])); // SecurityResult: OK
+      }
+      if (sentOk && !sentInit && rx.length >= 14) {
+        sentInit = true;
+        // ServerInit: width=32768, height=32768, 16-byte pixelFormat, nameLength=0
+        const init = Buffer.alloc(24);
+        init.writeUInt16BE(32768, 0);
+        init.writeUInt16BE(32768, 2);
+        init[4] = 32; // bpp
+        init[5] = 24; // depth
+        init[7] = 1; // trueColor
+        init.writeUInt16BE(255, 8);
+        init.writeUInt16BE(255, 10);
+        init.writeUInt16BE(255, 12);
+        init[14] = 16;
+        init[15] = 8;
+        init[16] = 0;
+        socket.write(init);
+      }
+    });
+  });
+  await new Promise((resolve) => evilServer.listen(0, '127.0.0.1', resolve));
+  const evilPort = evilServer.address().port;
+  t.after(() => new Promise((resolve) => {
+    for (const s of evilSockets) s.destroy();
+    evilServer.close(resolve);
+  }));
+  const rfbH2 = createRfbDriver({ connectTimeoutMs: 3000 });
+  t.after(() => rfbH2.dispose());
+  await assert.rejects(
+    () => rfbH2.ensureConnected(`vnc:127.0.0.1:${evilPort}`),
+    /exceeds safe limit/,
+  );
+
+  // M1: dispose() aborts in-flight connectFlights and closes server-side sockets without leaking sessions
+  const slowSockets = new Set();
+  const slowServer = net.createServer((socket) => {
+    slowSockets.add(socket);
+    socket.on('error', () => {});
+    socket.on('close', () => { slowSockets.delete(socket); });
+    socket.resume();
+    // Intentionally stall after sending RFB banner so connect remains in-flight
+    socket.write('RFB 003.008\n');
+  });
+  await new Promise((resolve) => slowServer.listen(0, '127.0.0.1', resolve));
+  const slowPort = slowServer.address().port;
+  t.after(() => new Promise((resolve) => {
+    for (const s of slowSockets) s.destroy();
+    slowServer.close(resolve);
+  }));
+
+  const rfbM1 = createRfbDriver({ connectTimeoutMs: 5000 });
+  const targetId = `vnc:127.0.0.1:${slowPort}`;
+  const inFlight = rfbM1.ensureConnected(targetId);
+  await new Promise((r) => setTimeout(r, 80));
+  await rfbM1.dispose();
+  await assert.rejects(() => inFlight, /aborted|disposed|RFB connect failed/i);
+  const deadline = Date.now() + 800;
+  while (slowSockets.size > 0 && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.equal(slowSockets.size, 0, 'Server-side TCP socket must close when dispose() aborts in-flight connect');
+  const capsAfterDispose = await rfbM1.getSessionCapabilities(targetId);
+  assert.equal(capsAfterDispose.connected, false);
+
+  // L3: windows_mshta_clipboard_set uses pure hex-encoded UTF-16LE instead of json.dumps in javascript: URL
+  assert.match(REMOTE_PYTHON_BRIDGE, /encode\("utf-16le"\)\.hex\(\)/);
+  assert.doesNotMatch(REMOTE_PYTHON_BRIDGE, /window\.clipboardData\.setData\('Text',\{js_str\}\)/);
 });

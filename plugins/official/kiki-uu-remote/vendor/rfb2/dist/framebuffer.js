@@ -5,6 +5,19 @@ import { bytesPerPixel, pixelFormats, toRgba } from './pixel-format.js';
  * A client-side copy of the remote screen: apply every rect of every update in order and `data`
  * holds the screen in `pixelFormat`. `toRgba()` converts it for PNG encoders and canvases.
  */
+export const MAX_FRAMEBUFFER_DIMENSION = 8192;
+export const MAX_FRAMEBUFFER_PIXELS = 33_554_432;
+export function assertFramebufferDimensions(width, height) {
+    if (!Number.isInteger(width) ||
+        !Number.isInteger(height) ||
+        width < 1 ||
+        height < 1 ||
+        width > MAX_FRAMEBUFFER_DIMENSION ||
+        height > MAX_FRAMEBUFFER_DIMENSION ||
+        width * height > MAX_FRAMEBUFFER_PIXELS) {
+        throw new RfbError('PROTOCOL_ERROR', `Framebuffer size ${width}×${height} exceeds safe limit (${MAX_FRAMEBUFFER_DIMENSION} max side, ${MAX_FRAMEBUFFER_PIXELS} max pixels)`);
+    }
+}
 export class Framebuffer {
     width;
     height;
@@ -12,6 +25,7 @@ export class Framebuffer {
     bytesPerPixel;
     data;
     constructor(width, height, pixelFormat = pixelFormats.bgrx) {
+        assertFramebufferDimensions(width, height);
         this.width = width;
         this.height = height;
         this.pixelFormat = pixelFormat;
@@ -77,6 +91,7 @@ export class Framebuffer {
     }
     /** Changes the size, keeping the top-left content. */
     resize(width, height) {
+        assertFramebufferDimensions(width, height);
         if (width === this.width && height === this.height)
             return;
         const next = Buffer.alloc(width * height * this.bytesPerPixel);

@@ -474,6 +474,77 @@ export function createCuaService({
     return publicTarget;
   }
 
+  async function applyTakeoverAction(args = {}, context = {}, { fromHumanPanel = false } = {}) {
+    const signal = context?.signal;
+    const { target, ledger } = await resolveActiveTarget(args?.targetId, { context, signal });
+    const active = args?.takeoverActive !== undefined ? Boolean(args.takeoverActive) : true;
+    const reason = typeof args?.reason === 'string' && args.reason.trim() ? args.reason.trim() : null;
+
+    const currentlyHumanLocked = Boolean(
+      (ledger.takeoverActive && ledger.controlledBy === 'human') ||
+      (target.takeoverActive && (target.controlledBy || 'human') === 'human'),
+    );
+
+    if (!fromHumanPanel && !active && currentlyHumanLocked) {
+      return {
+        isError: true,
+        output: JSON.stringify({
+          ok: false,
+          code: 'human_takeover_active',
+          targetId: target.id,
+          takeoverActive: true,
+          controlledBy: 'human',
+          reason: ledger.takeoverReason || 'Human Takeover is active on this target.',
+          message: `Cannot release Human Takeover on "${target.id}" from an agent tool while held by the user. Ask the user to hand back control from the Preview Panel.`,
+        }, null, 2),
+      };
+    }
+
+    if (target._provider) {
+      const remoteRes = await setProviderTakeover(target._provider, {
+        targetId: target.id,
+        active,
+        holder: active ? 'human' : 'agent',
+        reason: reason || undefined,
+      }, { signal, fromHumanPanel });
+      if (remoteRes?.ok === false && remoteRes?.code === 'human_takeover_active') {
+        ledger.takeoverActive = true;
+        ledger.controlledBy = 'human';
+        return { isError: true, output: JSON.stringify(remoteRes, null, 2) };
+      }
+      ledger.takeoverActive = Boolean(remoteRes?.takeoverActive ?? active);
+      ledger.controlledBy = remoteRes?.controlledBy || (ledger.takeoverActive ? 'human' : 'agent');
+    } else {
+      ledger.takeoverActive = active;
+      ledger.controlledBy = active ? 'human' : 'agent';
+      if (active) {
+        await getDriver().releaseAllInputs({ signal });
+      } else {
+        ledger.lastSyntheticCursor = null;
+      }
+    }
+    ledger.takeoverReason = active ? reason : null;
+    ledger.takeoverUpdatedAtMs = Date.now();
+
+    broadcastStreamEvent({
+      type: 'takeover',
+      targetId: target.id,
+      takeoverActive: ledger.takeoverActive,
+      controlledBy: ledger.controlledBy,
+      reason: ledger.takeoverReason,
+    });
+
+    return {
+      output: JSON.stringify({
+        ok: true,
+        targetId: target.id,
+        takeoverActive: ledger.takeoverActive,
+        controlledBy: ledger.controlledBy,
+        reason: ledger.takeoverReason,
+      }, null, 2),
+    };
+  }
+
   async function executeTargetsTool(args = {}, context = {}) {
     const action = args?.action || 'list';
     const signal = context?.signal;
@@ -520,48 +591,7 @@ export function createCuaService({
     }
 
     if (action === 'takeover') {
-      const { target, ledger } = await resolveActiveTarget(args?.targetId, { context, signal });
-      const active = args?.takeoverActive !== undefined ? Boolean(args.takeoverActive) : true;
-      const reason = typeof args?.reason === 'string' && args.reason.trim() ? args.reason.trim() : null;
-
-      if (target._provider) {
-        const remoteRes = await setProviderTakeover(target._provider, {
-          targetId: target.id,
-          active,
-          holder: active ? 'human' : 'agent',
-          reason: reason || undefined,
-        }, { signal });
-        ledger.takeoverActive = Boolean(remoteRes?.takeoverActive ?? active);
-        ledger.controlledBy = remoteRes?.controlledBy || (ledger.takeoverActive ? 'human' : 'agent');
-      } else {
-        ledger.takeoverActive = active;
-        ledger.controlledBy = active ? 'human' : 'agent';
-        if (active) {
-          await getDriver().releaseAllInputs({ signal });
-        } else {
-          ledger.lastSyntheticCursor = null;
-        }
-      }
-      ledger.takeoverReason = active ? reason : null;
-      ledger.takeoverUpdatedAtMs = Date.now();
-
-      broadcastStreamEvent({
-        type: 'takeover',
-        targetId: target.id,
-        takeoverActive: ledger.takeoverActive,
-        controlledBy: ledger.controlledBy,
-        reason: ledger.takeoverReason,
-      });
-
-      return {
-        output: JSON.stringify({
-          ok: true,
-          targetId: target.id,
-          takeoverActive: ledger.takeoverActive,
-          controlledBy: ledger.controlledBy,
-          reason: ledger.takeoverReason,
-        }, null, 2),
-      };
+      return applyTakeoverAction(args, context, { fromHumanPanel: false });
     }
 
     return { isError: true, output: JSON.stringify({ ok: false, message: `Unsupported cua_targets action: ${String(action)}` }) };
@@ -896,32 +926,12 @@ export function createCuaService({
     const zoomRelative = Boolean(args?.zoomRelative);
     const observeAfter = args?.observeAfter !== undefined ? Boolean(args.observeAfter) : true;
     const settleMs = args?.settleMs !== undefined ? Math.min(5000, Math.max(0, Math.round(Number(args.settleMs)))) : 180;
-    const overrideHumanTakeover = Boolean(args?.overrideHumanTakeover);
+    // Agent tool calls may never silently bypass or clear a human-held takeover lock.
+    const overrideHumanTakeover = false;
 
     const { target, ledger } = await resolveActiveTarget(args?.targetId, { context, signal });
 
-    if (overrideHumanTakeover && ledger.takeoverActive) {
-      ledger.takeoverActive = false;
-      ledger.controlledBy = 'agent';
-      ledger.takeoverReason = null;
-      ledger.lastSyntheticCursor = null;
-      fastSummaryCache.at = 0;
-      if (target._provider) {
-        await setProviderTakeover(target._provider, {
-          targetId: target.id,
-          active: false,
-          holder: 'agent',
-        }, { signal }).catch(() => {});
-      }
-      broadcastStreamEvent({
-        type: 'takeover',
-        targetId: target.id,
-        takeoverActive: false,
-        controlledBy: 'agent',
-      });
-    }
-
-    if (!overrideHumanTakeover && ledger.takeoverActive) {
+    if (ledger.takeoverActive) {
       return {
         isError: true,
         output: JSON.stringify({
@@ -932,7 +942,7 @@ export function createCuaService({
           controlledBy: 'human',
           reason: ledger.takeoverReason || 'Human Takeover is active on this target.',
           executed: 0,
-          message: `Action blocked: target "${target.id}" is locked under Human Takeover.`,
+          message: `Action blocked: target "${target.id}" is locked under Human Takeover. Wait for the user to release takeover in the Preview Panel.`,
         }, null, 2),
       };
     }
@@ -1369,7 +1379,7 @@ export function createCuaService({
         coordinateMode: 'normalized_1000',
         actions,
         overrideHumanTakeover: true,
-      });
+      }, { fromHumanPanel: true });
     } else {
       const drv = getDriver();
       for (const act of resolved) {
@@ -1468,12 +1478,11 @@ export function createCuaService({
     }
 
     if (action === 'takeover') {
-      const res = await executeTargetsTool({
-        action: 'takeover',
+      const res = await applyTakeoverAction({
         targetId: body.targetId,
         takeoverActive: Boolean(body.active ?? body.takeoverActive),
         reason: body.reason || (body.active ? 'Locked from Computer Preview' : null),
-      }, context);
+      }, context, { fromHumanPanel: true });
       return JSON.parse(res.output);
     }
 

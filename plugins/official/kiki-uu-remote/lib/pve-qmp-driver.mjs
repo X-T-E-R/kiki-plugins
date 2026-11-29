@@ -284,8 +284,16 @@ def parse_guest_exec_output(proc):
 
 def windows_mshta_clipboard_set(vmid, text_b64):
     raw_utf8 = base64.b64decode(text_b64).decode("utf-8", errors="replace")
-    js_str = json.dumps(raw_utf8)
-    hta_expr = f"javascript:try{{window.clipboardData.setData('Text',{js_str});}}catch(e){{}}close();"
+    hex_u16 = raw_utf8.encode("utf-16le").hex()
+    hta_expr = (
+        "javascript:try{"
+        f"var h='{hex_u16}',s='';"
+        "for(var i=0;i<h.length;i+=4){"
+        "s+=String.fromCharCode(parseInt(h.substr(i+2,2)+h.substr(i,2),16));"
+        "}"
+        "window.clipboardData.setData('Text',s);"
+        "}catch(e){}close();"
+    )
     cmd = ["qm", "guest", "exec", str(vmid), "--", "mshta.exe", hta_expr]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
     parse_guest_exec_output(proc)

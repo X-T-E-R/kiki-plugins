@@ -708,13 +708,21 @@ test('kiki.cua.provider.v1 bus round-trip: discovery, SSRF rejection, bad token 
     assert.equal(blockedRes.isError, true);
     assert.equal(JSON.parse(blockedRes.output).code, 'human_takeover_active');
 
-    // Release remote takeover via cua_targets
-    const unlockRes = await service.executeTool('cua_targets', {
+    // Agent tool cannot self-release a human-held remote takeover lock; only panel/HTTP user gesture may release it
+    const deniedUnlockRes = await service.executeTool('cua_targets', {
       action: 'takeover',
       targetId: 'uu:24780134',
       takeoverActive: false,
     }, {});
-    assert.equal(JSON.parse(unlockRes.output).takeoverActive, false);
+    assert.equal(deniedUnlockRes.isError, true);
+    assert.equal(JSON.parse(deniedUnlockRes.output).code, 'human_takeover_active');
+    assert.equal(remoteTakeover, true);
+
+    const panelUnlockRes = await service.handlePanelRequest('takeover', {
+      targetId: 'uu:24780134',
+      active: false,
+    }, {});
+    assert.equal(panelUnlockRes.takeoverActive, false);
     assert.equal(remoteTakeover, false);
 
     await service.dispose();
@@ -762,8 +770,14 @@ test('local Human-Takeover physical cursor displacement guard, UIPI guard, and P
     assert.ok(abortedJson.displacementPx > 48);
     assert.ok(mockLocal.state.releasedCount >= 1);
 
-    // Step 3: Hand control back to agent and test UIPI elevated window guard
-    await service.executeTool('cua_targets', { action: 'takeover', targetId: 'local:primary', takeoverActive: false }, {});
+    // Step 3: Agent cannot self-release or override human takeover; release via panel action and test UIPI elevated window guard
+    const deniedSelfRelease = await service.executeTool('cua_targets', { action: 'takeover', targetId: 'local:primary', takeoverActive: false }, {});
+    assert.equal(deniedSelfRelease.isError, true);
+    assert.equal(JSON.parse(deniedSelfRelease.output).code, 'human_takeover_active');
+    const deniedOverride = await service.executeTool('cua_act', { targetId: 'local:primary', actions: [{ kind: 'click', x: 300, y: 300 }], observeAfter: false, overrideHumanTakeover: true }, {});
+    assert.equal(deniedOverride.isError, true);
+    assert.equal(JSON.parse(deniedOverride.output).code, 'human_takeover_active');
+    await service.handlePanelRequest('takeover', { targetId: 'local:primary', active: false }, {});
     mockLocal.setUipiBlocked(true);
     const uipiRes = await service.executeTool('cua_act', {
       targetId: 'local:primary',

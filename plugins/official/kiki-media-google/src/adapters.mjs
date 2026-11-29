@@ -1,4 +1,4 @@
-import { runtime, check, options, fields, oneOf, guarded, decode, pending, failed, videoDownload } from '../../media-runtime/runtime.mjs';
+import { runtime, check, options, fields, oneOf, guarded, decode, pending, failed, videoDownload, isTransientError } from '../../media-runtime/runtime.mjs';
 
 const models = [
   { id: 'gemini-2.5-flash-image', kind: 'image' },
@@ -9,6 +9,17 @@ const models = [
 ];
 export function createAdapters(fetchImpl) {
   const headers = (ctx) => ({ 'x-goog-api-key': String(ctx.settings.apiKey ?? ''), Authorization: '' });
+  const googleDownloadHeaders = (rt, ctx, targetUrl) => {
+    try {
+      const parsed = new URL(targetUrl);
+      if (parsed.protocol === 'https:' && parsed.hostname === 'generativelanguage.googleapis.com') {
+        return rt.authHeaders(headers(ctx));
+      }
+      return {};
+    } catch {
+      return {};
+    }
+  };
   return {
     image: {
       describe: async () => ({
@@ -66,7 +77,13 @@ export function createAdapters(fetchImpl) {
               artifacts.push(await rt.write(decode(data.data), name, 'image', mime));
             else if (part.fileData?.fileUri)
               artifacts.push(
-                await rt.download(part.fileData.fileUri, name, 'image', rt.authHeaders(headers(ctx)), part.fileData.mimeType)
+                await rt.download(
+                  part.fileData.fileUri,
+                  name,
+                  'image',
+                  googleDownloadHeaders(rt, ctx, part.fileData.fileUri),
+                  part.fileData.mimeType
+                )
               );
           }
           if (artifacts.length === 0)
@@ -154,14 +171,14 @@ export function createAdapters(fetchImpl) {
           try {
             result = await rt.json(rt.endpoint(handle.data.id), undefined, rt.authHeaders(headers(ctx)));
           } catch (error) {
-            if (/^http_(?:429|5\d\d)$/.test(error.code) || error.code === 'transport_error')
-              return pending(handle.data);
+            if (isTransientError(error))
+              return pending(handle.data, 'generation', [], error.retryAfterMs ?? 3000);
             throw error;
           }
           if (result.error) return failed(result.error);
           if (!result.done) return pending(handle.data);
           const url = result.response?.generateVideoResponse?.generatedSamples?.[0]?.video?.uri;
-          return videoDownload(handle, rt, url, rt.authHeaders(headers(ctx)), undefined, result.response?.usageMetadata);
+          return videoDownload(handle, rt, url, googleDownloadHeaders(rt, ctx, url), undefined, result.response?.usageMetadata);
         }, 'accepted'),
     },
   };

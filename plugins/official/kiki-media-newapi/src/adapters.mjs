@@ -1,4 +1,4 @@
-import { runtime, check, options, range, guarded, pending, failed, videoDownload } from '../../media-runtime/runtime.mjs';
+import { runtime, check, options, range, guarded, pending, failed, videoDownload, isTransientError } from '../../media-runtime/runtime.mjs';
 export function createAdapters(fetchImpl) {
   return {
     video: {
@@ -65,18 +65,24 @@ export function createAdapters(fetchImpl) {
           try {
             raw = await rt.json(rt.endpoint(`/video/generations/${encodeURIComponent(handle.data.id)}`));
           } catch (error) {
-            if (/^http_(?:429|5\d\d)$/.test(error.code) || error.code === 'transport_error')
-              return pending(handle.data);
+            if (isTransientError(error))
+              return pending(handle.data, 'generation', [], error.retryAfterMs ?? 3000);
             throw error;
           }
           const result = raw.data ?? raw;
           const status = String(result.status ?? '').toUpperCase();
-          if (['FAILURE', 'FAILED', 'CANCELLED', 'EXPIRED'].includes(status))
+          if (['FAILURE', 'FAILED', 'CANCELLED', 'CANCELED', 'EXPIRED'].includes(status))
             return failed({
               code: status.toLowerCase(),
               message: result.fail_reason ?? result.error?.message ?? 'Gateway generation failed',
             });
-          if (!['SUCCESS', 'SUCCEEDED', 'COMPLETED'].includes(status)) return pending(handle.data);
+          if (['', 'NOT_START', 'SUBMITTED', 'QUEUED', 'PENDING', 'IN_PROGRESS', 'PROCESSING', 'RUNNING'].includes(status))
+            return pending(handle.data);
+          if (!['SUCCESS', 'SUCCEEDED', 'COMPLETED'].includes(status))
+            return failed({
+              code: 'unknown_status',
+              message: result.fail_reason ?? result.error?.message ?? `Gateway returned unexpected status: ${status}`,
+            });
           return videoDownload(handle, rt, result.result_url ?? result.video_url ?? result.url);
         }, 'accepted'),
     },

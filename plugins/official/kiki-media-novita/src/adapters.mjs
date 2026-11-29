@@ -1,4 +1,4 @@
-import { runtime, check, options, fields, oneOf, guarded, pending, failed } from '../../media-runtime/runtime.mjs';
+import { runtime, check, options, fields, oneOf, guarded, pending, failed, errorCode, isTransientError, isPermanentDownloadError } from '../../media-runtime/runtime.mjs';
 export function createAdapters(fetchImpl) {
   return {
     video: {
@@ -49,21 +49,31 @@ export function createAdapters(fetchImpl) {
           try {
             result = await rt.json(rt.endpoint(`/async/task-result?task_id=${encodeURIComponent(handle.data.id)}`));
           } catch (error) {
-            if (/^http_(?:429|5\d\d)$/.test(error.code) || error.code === 'transport_error')
-              return pending(handle.data);
+            if (isTransientError(error))
+              return pending(handle.data, 'generation', [], error.retryAfterMs ?? 3000);
             throw error;
           }
-          if (result.task?.status === 'TASK_STATUS_FAILED')
+          const status = String(result.task?.status ?? '').toUpperCase();
+          if (status === 'TASK_STATUS_FAILED')
             return failed({ code: 'generation_failed', message: result.task.reason ?? 'Novita failed' });
-          if (result.task?.status !== 'TASK_STATUS_SUCCEED') return pending(handle.data);
+          if (['', 'TASK_STATUS_UNKNOWN', 'TASK_STATUS_QUEUED', 'TASK_STATUS_PROCESSING', 'PENDING', 'QUEUED', 'PROCESSING', 'RUNNING'].includes(status))
+            return pending(handle.data);
+          if (status !== 'TASK_STATUS_SUCCEED')
+            return failed({ code: 'unknown_status', message: result.task?.reason ?? `Novita returned unexpected status: ${status}` });
           if (!result.videos?.length || result.videos.some((v) => !v.video_url))
             return failed({ code: 'missing_output', message: 'Novita succeeded without all video URLs' });
           const artifacts = [];
           try {
             for (const [i, video] of result.videos.entries())
               artifacts.push(await rt.download(video.video_url, `video-${i + 1}.mp4`, 'video'));
-          } catch {
-            return pending(handle.data, 'download', artifacts);
+          } catch (error) {
+            if (errorCode(error, '') === 'local_stopped') throw error;
+            if (isPermanentDownloadError(error)) {
+              return failed({ code: 'download_failed', message: String(error?.message ?? 'Novita video download failed') }, 'accepted', artifacts);
+            }
+            const attempts = (Number(handle.data?.downloadRetries) || 0) + 1;
+            const backoffMs = Math.min(60_000, Math.max(error?.retryAfterMs ?? 0, 3000 * 2 ** Math.min(attempts - 1, 5)));
+            return pending({ ...handle.data, downloadRetries: attempts }, 'download', artifacts, backoffMs);
           }
           return { state: 'complete', artifacts };
         }, 'accepted'),

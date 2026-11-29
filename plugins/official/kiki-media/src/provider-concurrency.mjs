@@ -41,7 +41,30 @@ export function createProviderLimiter() {
     return Object.fromEntries(Object.entries(adapter).map(([action, execute]) => [action, (input, context) => {
       if (!['submit', 'poll'].includes(action)) return execute(input, context);
       const script = context.settings.scriptSource;
-      const environment = script && context.settings.environment ? JSON.parse(context.settings.environment) : {};
+      let environment = {};
+      if (script && context.settings.environment) {
+        if (typeof context.settings.environment === 'object' && !Array.isArray(context.settings.environment)) {
+          environment = context.settings.environment;
+        } else {
+          try {
+            const parsed = JSON.parse(context.settings.environment);
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+              throw new Error('Environment JSON must be an object');
+            }
+            environment = parsed;
+          } catch (err) {
+            return Promise.resolve({
+              state: 'failed',
+              artifacts: [],
+              error: {
+                code: 'invalid_config',
+                message: `Invalid script environment JSON: ${err instanceof Error ? err.message : String(err)}`,
+                submission: 'not_sent',
+              },
+            });
+          }
+        }
+      }
       const configured = context.settings.maxConcurrentRequests ?? (environment.KIKI_MEDIA_MAX_CONCURRENT_REQUESTS === undefined ? undefined : Number(environment.KIKI_MEDIA_MAX_CONCURRENT_REQUESTS));
       return run(script ? `script-${script.id}` : providerId, configured, context.signal, () => execute(input, context));
     }]));
