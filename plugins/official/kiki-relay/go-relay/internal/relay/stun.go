@@ -17,9 +17,11 @@ const (
 	stunAttrSoftware    uint16 = 0x8022
 	stunSoftwareVal            = "kiki-relay/2"
 
-	stunDefaultRatePerSec = 20.0
-	stunDefaultBurst      = 20.0
-	stunMaxBuckets        = 8192
+	stunDefaultRatePerSec       = 20.0
+	stunDefaultBurst            = 20.0
+	stunDefaultGlobalRatePerSec = 200.0
+	stunDefaultGlobalBurst      = 400.0
+	stunMaxBuckets              = 8192
 )
 
 type stunTokenBucket struct {
@@ -28,28 +30,49 @@ type stunTokenBucket struct {
 }
 
 type stunRateLimiter struct {
-	mu      sync.Mutex
-	rate    float64
-	burst   float64
-	buckets map[netip.Addr]*stunTokenBucket
-	nowFn   func() time.Time
+	mu             sync.Mutex
+	rate           float64
+	burst          float64
+	globalRate     float64
+	globalBurst    float64
+	globalTokens   float64
+	globalLastSeen time.Time
+	buckets        map[netip.Addr]*stunTokenBucket
+	nowFn          func() time.Time
 }
 
-func newSTUNRateLimiter(rate, burst float64, nowFn func() time.Time) *stunRateLimiter {
+func newSTUNRateLimiter(rate, burst, globalRate, globalBurst float64, nowFn func() time.Time) *stunRateLimiter {
 	if rate <= 0 {
 		rate = stunDefaultRatePerSec
 	}
 	if burst <= 0 {
 		burst = stunDefaultBurst
 	}
+	if globalRate <= 0 {
+		globalRate = stunDefaultGlobalRatePerSec
+		if rate*10 > globalRate {
+			globalRate = rate * 10
+		}
+	}
+	if globalBurst <= 0 {
+		globalBurst = stunDefaultGlobalBurst
+		if burst*10 > globalBurst {
+			globalBurst = burst * 10
+		}
+	}
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	now := nowFn()
 	return &stunRateLimiter{
-		rate:    rate,
-		burst:   burst,
-		buckets: make(map[netip.Addr]*stunTokenBucket),
-		nowFn:   nowFn,
+		rate:           rate,
+		burst:          burst,
+		globalRate:     globalRate,
+		globalBurst:    globalBurst,
+		globalTokens:   globalBurst,
+		globalLastSeen: now,
+		buckets:        make(map[netip.Addr]*stunTokenBucket),
+		nowFn:          nowFn,
 	}
 }
 
@@ -58,24 +81,33 @@ func (l *stunRateLimiter) Allow(ip netip.Addr) bool {
 	defer l.mu.Unlock()
 
 	now := l.nowFn()
+	// Refill global bucket first so spoofed-source floods are capped before touching per-IP state.
+	if gElapsed := now.Sub(l.globalLastSeen).Seconds(); gElapsed > 0 {
+		l.globalTokens += gElapsed * l.globalRate
+		if l.globalTokens > l.globalBurst {
+			l.globalTokens = l.globalBurst
+		}
+		l.globalLastSeen = now
+	}
+	if l.globalTokens < 1.0 {
+		return false
+	}
+
 	b, ok := l.buckets[ip]
 	if !ok {
 		if len(l.buckets) >= stunMaxBuckets {
-			// Evict stale entries (>10s idle); if still full, drop oldest half.
+			// Evict only stale entries (>10s idle). Never drop active entries so spoofed IPs
+			// cannot reset a victim's or attacker's active rate bucket.
 			for k, v := range l.buckets {
 				if now.Sub(v.lastSeen) > 10*time.Second {
 					delete(l.buckets, k)
 				}
 			}
 			if len(l.buckets) >= stunMaxBuckets {
-				for k := range l.buckets {
-					delete(l.buckets, k)
-					if len(l.buckets) <= stunMaxBuckets/2 {
-						break
-					}
-				}
+				return false
 			}
 		}
+		l.globalTokens -= 1.0
 		l.buckets[ip] = &stunTokenBucket{
 			tokens:   l.burst - 1.0,
 			lastSeen: now,
@@ -94,6 +126,7 @@ func (l *stunRateLimiter) Allow(ip netip.Addr) bool {
 	if b.tokens < 1.0 {
 		return false
 	}
+	l.globalTokens -= 1.0
 	b.tokens -= 1.0
 	return true
 }
@@ -182,6 +215,10 @@ type STUNServer struct {
 }
 
 func StartSTUNServer(listenAddr string, ratePerSec, burst float64) (*STUNServer, error) {
+	return StartSTUNServerWithGlobal(listenAddr, ratePerSec, burst, 0, 0)
+}
+
+func StartSTUNServerWithGlobal(listenAddr string, ratePerSec, burst, globalRatePerSec, globalBurst float64) (*STUNServer, error) {
 	udpAddr, err := net.ResolveUDPAddr("udp", listenAddr)
 	if err != nil {
 		return nil, err
@@ -192,7 +229,7 @@ func StartSTUNServer(listenAddr string, ratePerSec, burst float64) (*STUNServer,
 	}
 	s := &STUNServer{
 		conn:    conn,
-		limiter: newSTUNRateLimiter(ratePerSec, burst, nil),
+		limiter: newSTUNRateLimiter(ratePerSec, burst, globalRatePerSec, globalBurst, nil),
 	}
 	s.wg.Add(1)
 	go s.serve()

@@ -70,13 +70,14 @@ export function normalizeOneBotEvent(raw, { cursor, selfId, maxInboundBytes } = 
   const groupId = raw.message_type === 'group' ? raw.group_id : undefined;
   if (userId === undefined || (raw.message_type === 'group' && groupId === undefined)) return [];
   const parsed = normalizeOneBotSegments(raw.message ?? raw.raw_message ?? '', { includeAsrText: false });
-  const mentioned = parsed.mentions.some((item) => item.kind === 'all' || (selfId !== undefined && String(item.id) === String(selfId)));
+  const mentioned = selfId !== undefined && parsed.mentions.some((item) => item.kind !== 'all' && String(item.id) === String(selfId));
+  const mentionedAll = parsed.mentions.some((item) => item.kind === 'all');
   const identity = onebotIdentity({ userId, groupId, topicId: raw.topic_id ?? raw.thread_id, senderName: raw.sender?.card || raw.sender?.nickname, chatTitle: raw.group_name });
   const isSelf = selfId === undefined ? undefined : String(userId) === String(selfId);
   if (raw.message_type === 'private' && isSelf) return [];
   const base = { eventId: `onebot:${raw.message_id}`, sourceMessageId: String(raw.message_id), cursor, identity,
     operation: 'create', isSelf, timestamp: unixTimestamp(raw.time),
-    mentioned, mentionIds: parsed.mentions.map((item) => String(item.id)), replyToMessageId: parsed.replyTo };
+    mentioned, ...(mentionedAll ? { mentionedAll: true } : {}), mentionIds: parsed.mentions.map((item) => String(item.id)), replyToMessageId: parsed.replyTo };
   return messageEvent(base, parsed.text, parsed.media, { maxInboundBytes, keepEmpty: mentioned || Boolean(parsed.replyTo) });
 }
 export function normalizeGatewayPayload(payload, options = {}) {

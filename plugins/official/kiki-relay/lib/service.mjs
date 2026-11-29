@@ -732,12 +732,17 @@ export class RelayPluginService {
         ? this.settings.localServerToken.trim()
         : randomUUID().replaceAll('-', '');
 
+      const stateDir = typeof this.context?.dataDir === 'string' && this.context.dataDir.trim()
+        ? path.join(this.context.dataDir, 'local-relay')
+        : undefined;
+
       const instance = await this.startServerFn({
         host: '127.0.0.1',
         port,
         basePath,
         publicUrl: publicUrl || undefined,
         hostToken,
+        ...(stateDir ? { stateDir } : {}),
       });
       this.serverHandle = instance;
       this.localServer = {

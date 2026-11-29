@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strings"
@@ -30,64 +31,78 @@ import (
 )
 
 const (
-	defaultBaseWarmPool      = 2
-	defaultMaxWarmPool       = 8
-	defaultMaxStreamsPerHost = 64
-	defaultMaxPendingWaiters = 16
-	defaultMaxGlobalStreams  = 2048
-	defaultMaxStreamsPerIP   = 32
-	defaultRateLimitPerMin   = 120
-	defaultIdleShrinkAfter   = 45 * time.Second
-	defaultHousekeepInterval = 15 * time.Second
-	defaultHeartbeatInterval = 25 * time.Second
-	defaultControlReadTTL    = 50 * time.Second
-	defaultRegisterTimeout   = 10 * time.Second
-	defaultOpenPoolTimeout   = 10 * time.Second
-	defaultChallengeWindow   = 120 * time.Second
-	defaultNonceReplayTTL    = 60 * time.Second
-	maxNonceCacheEntries     = 4096
-	controlMaxPayloadBytes   = 65536
-	wsStatusTryAgainLater    = ws.StatusCode(1013)
+	defaultBaseWarmPool        = 2
+	defaultMaxWarmPool         = 8
+	defaultMaxStreamsPerHost   = 64
+	defaultMaxPendingWaiters   = 16
+	defaultMaxGlobalStreams    = 2048
+	defaultMaxStreamsPerIP     = 32
+	defaultRateLimitPerMin     = 120
+	defaultMaxHosts            = 1024
+	defaultMaxHostsPerIP       = 32
+	defaultMaxPreRegisterConns = 64
+	defaultMaxIPRateBuckets    = 8192
+	maxRevokedGrantsPerHost    = 1024
+	defaultIdleShrinkAfter     = 45 * time.Second
+	defaultHousekeepInterval   = 15 * time.Second
+	defaultHeartbeatInterval   = 25 * time.Second
+	defaultControlReadTTL      = 50 * time.Second
+	defaultRegisterTimeout     = 5 * time.Second
+	defaultOpenPoolTimeout     = 10 * time.Second
+	defaultChallengeWindow     = 120 * time.Second
+	defaultNonceReplayTTL      = 60 * time.Second
+	maxNonceCacheEntries       = 4096
+	controlMaxPayloadBytes     = 65536
+	wsStatusTryAgainLater      = ws.StatusCode(1013)
 )
 
 type Config struct {
 	Host               string
 	Port               int
 	BasePath           string
-	PublicURL          string
-	Label              string
-	NodeID             string
-	Region             string
-	HostToken          string
-	Secret             string
-	StateDir           string
-	VerifyURL          string
-	TrustProxy         bool
-	RequireTicket      bool
-	TLSCertFile        string
-	TLSKeyFile         string
-	STUNHost           string // Empty binds wildcard (all interfaces) when STUNPort > 0
-	STUNPort           int    // 0 disables embedded UDP STUN
-	STUNRatePerSec     float64
-	STUNBurst          float64
-	TransitPeers       []TransitPeer
-	TransitOpenIngress bool
-	TransitTLSConfig   *tls.Config
+	PublicURL            string
+	AllowedOrigins       []string
+	Label                string
+	NodeID               string
+	Region               string
+	HostToken            string
+	Secret               string
+	StateDir             string
+	VerifyURL            string
+	TrustProxy           bool
+	TrustedProxyHops     int
+	RequireTicket        bool
+	TLSCertFile          string
+	TLSKeyFile           string
+	STUNHost             string // Empty binds wildcard (all interfaces) when STUNPort > 0
+	STUNPort             int    // 0 disables embedded UDP STUN
+	STUNRatePerSec       float64
+	STUNBurst            float64
+	STUNGlobalRatePerSec float64
+	STUNGlobalBurst      float64
+	TransitPeers         []TransitPeer
+	TransitOpenIngress   bool
+	TransitTLSConfig     *tls.Config
 
 	// Tuning knobs (defaults applied when <= 0)
-	BaseWarmPool      int
-	MaxWarmPool       int
-	MaxStreamsPerHost int
-	MaxPendingWaiters int
-	MaxGlobalStreams  int
-	MaxStreamsPerIP   int
-	RateLimitPerMin   int
-	IdleShrinkAfter   time.Duration
-	HousekeepInterval time.Duration
-	HeartbeatInterval time.Duration
-	OpenPoolTimeout   time.Duration
-	Logger            *slog.Logger
-	NowFn             func() time.Time
+	BaseWarmPool        int
+	MaxWarmPool         int
+	MaxStreamsPerHost   int
+	MaxPendingWaiters   int
+	MaxGlobalStreams    int
+	MaxStreamsPerIP     int
+	RateLimitPerMin     int
+	MaxHosts            int
+	MaxHostsPerIP       int
+	MaxPreRegisterConns int
+	MaxIPRateBuckets    int
+	RegisterTimeout     time.Duration
+	IdleShrinkAfter     time.Duration
+	HousekeepInterval   time.Duration
+	HeartbeatInterval   time.Duration
+	OpenPoolTimeout     time.Duration
+	Logger              *slog.Logger
+	NowFn               func() time.Time
 }
 
 type bufioReaderWrap struct {
@@ -109,18 +124,21 @@ type poolWaiter struct {
 
 type hostEntry struct {
 	fp             string
+	clientIP       string
 	capKey         string
 	control        net.Conn
 	controlMu      sync.Mutex
 	lastPing       time.Time
 	lastIATRefresh time.Time
 
-	mu             sync.Mutex
-	closed         bool
-	idlePool       []*idlePoolSocket
-	pendingTickets map[string]*poolWaiter
-	fifoWaiters    []*poolWaiter
-	activeStreams  int
+	mu              sync.Mutex
+	closed          bool
+	minGrantEpoch   uint64
+	revokedGrantIDs map[string]struct{}
+	idlePool        []*idlePoolSocket
+	pendingTickets  map[string]*poolWaiter
+	fifoWaiters     []*poolWaiter
+	activeStreams   int
 }
 
 func (h *hostEntry) sendControlJSON(v any) error {
@@ -146,22 +164,28 @@ type Stats struct {
 }
 
 type Server struct {
-	cfg                Config
-	log                *slog.Logger
-	nowFn              func() time.Time
-	serverSecret       []byte
-	basePath           string
-	configuredOrigin   string
-	bbrState       string
-	transitPeers   map[string]TransitPeer
-	transitPeerIDs []string
+	cfg               Config
+	log               *slog.Logger
+	nowFn             func() time.Time
+	serverSecret      []byte
+	basePath          string
+	configuredOrigin  string
+	configuredOrigins []string
+	bbrState          string
+	transitPeers      map[string]TransitPeer
+	transitPeerIDs    []string
 
 	httpServer *http.Server
 	listener   net.Listener
 	stunServer *STUNServer
 
+	preRegSem      chan struct{}
+	maxPreRegPerIP int
+
 	mu            sync.Mutex
 	hosts         map[string]*hostEntry
+	ipHosts       map[string]int
+	ipPreReg      map[string]int
 	usedNonces    map[string]time.Time
 	ipStreams     map[string]int
 	ipRateBuckets map[string]*ipRateBucket
@@ -201,6 +225,24 @@ func StartServer(cfg Config) (*Server, error) {
 	if cfg.RateLimitPerMin <= 0 {
 		cfg.RateLimitPerMin = defaultRateLimitPerMin
 	}
+	if cfg.MaxHosts <= 0 {
+		cfg.MaxHosts = defaultMaxHosts
+	}
+	if cfg.MaxHostsPerIP <= 0 {
+		cfg.MaxHostsPerIP = defaultMaxHostsPerIP
+	}
+	if cfg.MaxPreRegisterConns <= 0 {
+		cfg.MaxPreRegisterConns = defaultMaxPreRegisterConns
+	}
+	if cfg.MaxIPRateBuckets <= 0 {
+		cfg.MaxIPRateBuckets = defaultMaxIPRateBuckets
+	}
+	if cfg.TrustedProxyHops <= 0 {
+		cfg.TrustedProxyHops = 1
+	}
+	if cfg.RegisterTimeout <= 0 {
+		cfg.RegisterTimeout = defaultRegisterTimeout
+	}
 	if cfg.IdleShrinkAfter <= 0 {
 		cfg.IdleShrinkAfter = defaultIdleShrinkAfter
 	}
@@ -222,12 +264,29 @@ func StartServer(cfg Config) (*Server, error) {
 
 	inferredBasePath := ""
 	configuredOrigin := ""
+	configuredOriginSet := make(map[string]struct{})
+	configuredOrigins := make([]string, 0, 1+len(cfg.AllowedOrigins))
+	addConfiguredOrigin := func(v string) {
+		if v == "" {
+			return
+		}
+		if _, dup := configuredOriginSet[v]; !dup {
+			configuredOriginSet[v] = struct{}{}
+			configuredOrigins = append(configuredOrigins, v)
+		}
+	}
 	if strings.TrimSpace(cfg.PublicURL) != "" {
 		if u, err := url.Parse(strings.TrimSpace(cfg.PublicURL)); err == nil {
 			inferredBasePath = NormalizeBasePath(u.Path)
 		}
 		if origin, err := CanonicalOriginPath(cfg.PublicURL); err == nil {
 			configuredOrigin = origin
+			addConfiguredOrigin(origin)
+		}
+	}
+	for _, rawAllowed := range cfg.AllowedOrigins {
+		if origin, err := NormalizeOriginPath(rawAllowed); err == nil {
+			addConfiguredOrigin(origin)
 		}
 	}
 	basePath := NormalizeBasePath(cfg.BasePath)
@@ -252,22 +311,39 @@ func StartServer(cfg Config) (*Server, error) {
 	}
 	sort.Strings(peerIDs)
 
+	maxPreRegPerIP := 16
+	if cfg.MaxPreRegisterConns < maxPreRegPerIP {
+		maxPreRegPerIP = cfg.MaxPreRegisterConns
+	}
+	if maxPreRegPerIP < 1 {
+		maxPreRegPerIP = 1
+	}
+
 	s := &Server{
-		cfg:              cfg,
-		log:              cfg.Logger,
-		nowFn:            cfg.NowFn,
-		serverSecret:     secret,
-		basePath:         basePath,
-		configuredOrigin: configuredOrigin,
-		bbrState:         ProbeBBRSupport(),
-		transitPeers:     peersMap,
-		transitPeerIDs:   peerIDs,
-		hosts:              make(map[string]*hostEntry),
-		usedNonces:         make(map[string]time.Time),
-		ipStreams:          make(map[string]int),
-		ipRateBuckets:      make(map[string]*ipRateBucket),
-		activeConns:        make(map[net.Conn]struct{}),
-		stopCh:             make(chan struct{}),
+		cfg:               cfg,
+		log:               cfg.Logger,
+		nowFn:             cfg.NowFn,
+		serverSecret:      secret,
+		basePath:          basePath,
+		configuredOrigin:  configuredOrigin,
+		configuredOrigins: configuredOrigins,
+		bbrState:          ProbeBBRSupport(),
+		transitPeers:      peersMap,
+		transitPeerIDs:    peerIDs,
+		preRegSem:         make(chan struct{}, cfg.MaxPreRegisterConns),
+		maxPreRegPerIP:    maxPreRegPerIP,
+		hosts:             make(map[string]*hostEntry),
+		ipHosts:           make(map[string]int),
+		ipPreReg:          make(map[string]int),
+		usedNonces:        make(map[string]time.Time),
+		ipStreams:         make(map[string]int),
+		ipRateBuckets:     make(map[string]*ipRateBucket),
+		activeConns:       make(map[net.Conn]struct{}),
+		stopCh:            make(chan struct{}),
+	}
+
+	if len(s.configuredOrigins) == 0 && !isLoopbackBindHost(cfg.Host) {
+		s.log.Warn("RELAY_PUBLIC_URL is not configured on non-loopback bind; host challenge origin falls back to request Host header. Set PublicURL/--public-url in production.", "host", cfg.Host)
 	}
 
 	lc := net.ListenConfig{
@@ -297,7 +373,7 @@ func StartServer(cfg Config) (*Server, error) {
 
 	if cfg.STUNPort > 0 {
 		stunAddr := net.JoinHostPort(cfg.STUNHost, fmt.Sprintf("%d", cfg.STUNPort))
-		stunSrv, err := StartSTUNServer(stunAddr, cfg.STUNRatePerSec, cfg.STUNBurst)
+		stunSrv, err := StartSTUNServerWithGlobal(stunAddr, cfg.STUNRatePerSec, cfg.STUNBurst, cfg.STUNGlobalRatePerSec, cfg.STUNGlobalBurst)
 		if err != nil {
 			_ = ln.Close()
 			return nil, fmt.Errorf("start stun %s: %w", stunAddr, err)
@@ -402,6 +478,7 @@ func (s *Server) Stop(ctx context.Context) error {
 		hostList = append(hostList, h)
 	}
 	s.hosts = make(map[string]*hostEntry)
+	s.ipHosts = make(map[string]int)
 	conns := make([]net.Conn, 0, len(s.activeConns))
 	for c := range s.activeConns {
 		conns = append(conns, c)
@@ -451,7 +528,7 @@ func (s *Server) runHousekeeping() {
 		}
 	}
 	for ip, bucket := range s.ipRateBuckets {
-		if now.Sub(bucket.windowStart) >= 2*time.Minute {
+		if now.Sub(bucket.windowStart) >= time.Minute {
 			delete(s.ipRateBuckets, ip)
 		}
 	}
@@ -511,7 +588,7 @@ func (s *Server) runHousekeeping() {
 			if !sock.activated {
 				sock.activated = true
 				_ = writeWSControlFrameLocked(sock.conn, ws.StateServerSide, ws.OpClose, []byte{0x03, 0xe8}, 2*time.Second)
-				_ = sock.conn.Close()
+				s.closeTrackedConn(sock.conn)
 			}
 			sock.mu.Unlock()
 		}
@@ -524,7 +601,7 @@ func (s *Server) runHousekeeping() {
 			err := writeWSControlFrameLocked(sock.conn, ws.StateServerSide, ws.OpPing, nil, 2*time.Second)
 			sock.mu.Unlock()
 			if err != nil {
-				_ = sock.conn.Close()
+				s.closeTrackedConn(sock.conn)
 				h.mu.Lock()
 				for i, item := range h.idlePool {
 					if item == sock {
@@ -621,13 +698,18 @@ func offersSubprotocol(headerVal, target string) bool {
 }
 
 func (s *Server) resolveAllowedOriginPaths(r *http.Request, prefix string) []string {
+	// Strict origin binding when PublicURL or explicit AllowedOrigins is configured:
+	// ignore attacker-controlled Host and X-Forwarded-Host headers completely.
+	if len(s.configuredOrigins) > 0 {
+		return s.configuredOrigins
+	}
+
 	seen := make(map[string]struct{})
 	add := func(v string) {
 		if v != "" {
 			seen[v] = struct{}{}
 		}
 	}
-	add(s.configuredOrigin)
 
 	stripDefaultPort := func(h string) string {
 		h = strings.ToLower(strings.TrimSpace(h))
@@ -653,11 +735,12 @@ func (s *Server) resolveAllowedOriginPaths(r *http.Request, prefix string) []str
 	}
 	if s.cfg.TrustProxy {
 		if xfh := r.Header.Get("X-Forwarded-Host"); xfh != "" {
-			first := stripDefaultPort(strings.Split(xfh, ",")[0])
-			if first != "" {
-				add(first + effPrefix)
+			parts := strings.Split(xfh, ",")
+			last := stripDefaultPort(parts[len(parts)-1])
+			if last != "" {
+				add(last + effPrefix)
 				if prefix != s.basePath {
-					add(first + prefix)
+					add(last + prefix)
 				}
 			}
 		}
@@ -670,14 +753,87 @@ func (s *Server) resolveAllowedOriginPaths(r *http.Request, prefix string) []str
 	return out
 }
 
-func (s *Server) clientIP(r *http.Request) string {
-	if s.cfg.TrustProxy {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			first := strings.TrimSpace(strings.Split(xff, ",")[0])
-			if first != "" {
-				return first
+func isLoopbackBindHost(host string) bool {
+	bare := strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
+	if bare == "localhost" {
+		return true
+	}
+	addr, err := netip.ParseAddr(bare)
+	if err != nil {
+		return false
+	}
+	return addr.Unmap().IsLoopback()
+}
+
+func normalizeIPString(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 64 {
+		return "", false
+	}
+	if host, _, err := net.SplitHostPort(trimmed); err == nil {
+		trimmed = host
+	}
+	trimmed = strings.Trim(trimmed, "[]")
+	addr, err := netip.ParseAddr(trimmed)
+	if err != nil {
+		return "", false
+	}
+	return addr.Unmap().String(), true
+}
+
+func extractRightmostXFF(headers []string, trustedHops int) (string, bool) {
+	if trustedHops <= 0 {
+		trustedHops = 1
+	}
+	// Walk header values from right to left without splitting huge untrusted prefixes.
+	const maxScanBytes = 4096
+	const maxEntries = 32
+	seen := 0
+	var fallback string
+	for hi := len(headers) - 1; hi >= 0 && seen < maxEntries; hi-- {
+		h := headers[hi]
+		if len(h) > maxScanBytes {
+			h = h[len(h)-maxScanBytes:]
+		}
+		end := len(h)
+		for i := len(h) - 1; i >= -1 && seen < maxEntries; i-- {
+			if i == -1 || h[i] == ',' {
+				token := strings.TrimSpace(h[i+1 : end])
+				end = i
+				if token == "" {
+					continue
+				}
+				seen++
+				norm, ok := normalizeIPString(token)
+				if !ok {
+					if seen == trustedHops {
+						return "", false
+					}
+					continue
+				}
+				if seen == trustedHops {
+					return norm, true
+				}
+				fallback = norm
 			}
 		}
+	}
+	if fallback != "" {
+		return fallback, true
+	}
+	return "", false
+}
+
+func (s *Server) clientIP(r *http.Request) string {
+	if s.cfg.TrustProxy {
+		if vals := r.Header.Values("X-Forwarded-For"); len(vals) > 0 {
+			if ip, ok := extractRightmostXFF(vals, s.cfg.TrustedProxyHops); ok {
+				return ip
+			}
+		}
+	}
+	if ip, ok := normalizeIPString(r.RemoteAddr); ok {
+		return ip
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -686,23 +842,47 @@ func (s *Server) clientIP(r *http.Request) string {
 	return host
 }
 
-func (s *Server) admitIP(ip string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.ipStreams[ip] >= s.cfg.MaxStreamsPerIP {
-		return false
-	}
-	now := s.nowFn()
+func (s *Server) admitIPRateLocked(ip string, now time.Time) bool {
 	bucket, ok := s.ipRateBuckets[ip]
-	if !ok || now.Sub(bucket.windowStart) >= time.Minute {
-		bucket = &ipRateBucket{windowStart: now, count: 0}
-		s.ipRateBuckets[ip] = bucket
+	if !ok {
+		if len(s.ipRateBuckets) >= s.cfg.MaxIPRateBuckets {
+			for k, b := range s.ipRateBuckets {
+				if now.Sub(b.windowStart) >= time.Minute {
+					delete(s.ipRateBuckets, k)
+				}
+			}
+			if len(s.ipRateBuckets) >= s.cfg.MaxIPRateBuckets {
+				return false
+			}
+		}
+		s.ipRateBuckets[ip] = &ipRateBucket{windowStart: now, count: 1}
+		return true
+	}
+	if now.Sub(bucket.windowStart) >= time.Minute {
+		bucket.windowStart = now
+		bucket.count = 1
+		return true
 	}
 	if bucket.count >= s.cfg.RateLimitPerMin {
 		return false
 	}
 	bucket.count++
 	return true
+}
+
+func (s *Server) admitIPRate(ip string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.admitIPRateLocked(ip, s.nowFn())
+}
+
+func (s *Server) admitIP(ip string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ipStreams[ip] >= s.cfg.MaxStreamsPerIP {
+		return false
+	}
+	return s.admitIPRateLocked(ip, s.nowFn())
 }
 
 func (s *Server) acquireGlobalAndIPStream(ip string) bool {
@@ -746,6 +926,41 @@ func (s *Server) handleHostUpgrade(w http.ResponseWriter, r *http.Request, prefi
 		writeJSONError(w, http.StatusUnauthorized, "invalid host token")
 		return
 	}
+	clientIP := s.clientIP(r)
+	if !s.admitIPRate(clientIP) {
+		writeJSONError(w, http.StatusTooManyRequests, "rate limit exceeded")
+		return
+	}
+	select {
+	case s.preRegSem <- struct{}{}:
+	default:
+		writeJSONError(w, http.StatusServiceUnavailable, "too many pending host registrations")
+		return
+	}
+	s.mu.Lock()
+	if s.ipPreReg[clientIP] >= s.maxPreRegPerIP {
+		s.mu.Unlock()
+		<-s.preRegSem
+		writeJSONError(w, http.StatusServiceUnavailable, "too many pending host registrations")
+		return
+	}
+	s.ipPreReg[clientIP]++
+	s.mu.Unlock()
+
+	var preRegOnce sync.Once
+	releasePreReg := func() {
+		preRegOnce.Do(func() {
+			s.mu.Lock()
+			if n := s.ipPreReg[clientIP] - 1; n <= 0 {
+				delete(s.ipPreReg, clientIP)
+			} else {
+				s.ipPreReg[clientIP] = n
+			}
+			s.mu.Unlock()
+			<-s.preRegSem
+		})
+	}
+
 	allowedOrigins := s.resolveAllowedOriginPaths(r, prefix)
 
 	upgrader := ws.HTTPUpgrader{
@@ -755,21 +970,25 @@ func (s *Server) handleHostUpgrade(w http.ResponseWriter, r *http.Request, prefi
 	}
 	rawConn, rw, _, err := upgrader.Upgrade(r, w)
 	if err != nil {
+		releasePreReg()
 		return
 	}
 	var conn net.Conn = rawConn
 	if rw != nil {
 		conn = wrapBufferedConn(rawConn, rw.Reader)
 	}
+	s.trackConn(conn)
 
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		s.serveHostControl(conn, allowedOrigins)
+		defer releasePreReg()
+		defer s.untrackConn(conn)
+		s.serveHostControl(conn, clientIP, allowedOrigins, releasePreReg)
 	}()
 }
 
-func (s *Server) serveHostControl(conn net.Conn, allowedOrigins []string) {
+func (s *Server) serveHostControl(conn net.Conn, clientIP string, allowedOrigins []string, releasePreReg func()) {
 	var writeMu sync.Mutex
 	var nonceBytes [16]byte
 	_, _ = rand.Read(nonceBytes[:])
@@ -781,14 +1000,14 @@ func (s *Server) serveHostControl(conn net.Conn, allowedOrigins []string) {
 		"nonce": nonce,
 		"ts":    challengeTs,
 	})
-	_ = conn.SetWriteDeadline(time.Now().Add(defaultRegisterTimeout))
+	_ = conn.SetWriteDeadline(time.Now().Add(s.cfg.RegisterTimeout))
 	if err := writeWSTextFrame(conn, &writeMu, ws.StateServerSide, challengePayload); err != nil {
 		_ = conn.Close()
 		return
 	}
 	_ = conn.SetWriteDeadline(time.Time{})
 
-	_ = conn.SetReadDeadline(time.Now().Add(defaultRegisterTimeout))
+	_ = conn.SetReadDeadline(time.Now().Add(s.cfg.RegisterTimeout))
 	rawMsg, err := readTextControlMessage(conn, &writeMu, ws.StateServerSide, controlMaxPayloadBytes)
 	if err != nil {
 		_ = conn.Close()
@@ -797,9 +1016,10 @@ func (s *Server) serveHostControl(conn net.Conn, allowedOrigins []string) {
 	_ = conn.SetReadDeadline(time.Time{})
 
 	var reg struct {
-		Type      string `json:"type"`
-		SpkiDer   string `json:"spkiDer"`
-		Signature string `json:"signature"`
+		Type          string `json:"type"`
+		SpkiDer       string `json:"spkiDer"`
+		Signature     string `json:"signature"`
+		MinGrantEpoch uint64 `json:"minGrantEpoch"`
 	}
 	if err := json.Unmarshal(rawMsg, &reg); err != nil || reg.Type != "register" || reg.SpkiDer == "" || reg.Signature == "" {
 		writeWSClose(conn, &writeMu, ws.StateServerSide, ws.StatusPolicyViolation, "expected register")
@@ -866,21 +1086,52 @@ func (s *Server) serveHostControl(conn net.Conn, allowedOrigins []string) {
 	now := s.nowFn()
 	capKey := DeriveCapKey(s.serverSecret, fp)
 	entry := &hostEntry{
-		fp:             fp,
-		capKey:         capKey,
-		control:        conn,
-		lastPing:       now,
-		lastIATRefresh: now,
-		pendingTickets: make(map[string]*poolWaiter),
+		fp:              fp,
+		clientIP:        clientIP,
+		capKey:          capKey,
+		control:         conn,
+		lastPing:        now,
+		lastIATRefresh:  now,
+		minGrantEpoch:   reg.MinGrantEpoch,
+		revokedGrantIDs: make(map[string]struct{}),
+		pendingTickets:  make(map[string]*poolWaiter),
 	}
 
 	var superseded *hostEntry
 	s.mu.Lock()
 	if existing, exists := s.hosts[fp]; exists {
+		if existing.clientIP != clientIP && s.ipHosts[clientIP] >= s.cfg.MaxHostsPerIP {
+			s.mu.Unlock()
+			writeWSClose(conn, &writeMu, ws.StateServerSide, wsStatusTryAgainLater, "host per-ip limit reached")
+			_ = conn.Close()
+			return
+		}
 		superseded = existing
+		if n := s.ipHosts[existing.clientIP] - 1; n <= 0 {
+			delete(s.ipHosts, existing.clientIP)
+		} else {
+			s.ipHosts[existing.clientIP] = n
+		}
+	} else {
+		if len(s.hosts) >= s.cfg.MaxHosts {
+			s.mu.Unlock()
+			writeWSClose(conn, &writeMu, ws.StateServerSide, wsStatusTryAgainLater, "max hosts limit reached")
+			_ = conn.Close()
+			return
+		}
+		if s.ipHosts[clientIP] >= s.cfg.MaxHostsPerIP {
+			s.mu.Unlock()
+			writeWSClose(conn, &writeMu, ws.StateServerSide, wsStatusTryAgainLater, "host per-ip limit reached")
+			_ = conn.Close()
+			return
+		}
 	}
 	s.hosts[fp] = entry
+	s.ipHosts[clientIP]++
 	s.mu.Unlock()
+
+	// Registration succeeded; release the pre-register concurrency slot immediately.
+	releasePreReg()
 
 	if superseded != nil {
 		s.closeHostEntry(superseded, "superseded")
@@ -906,7 +1157,7 @@ func (s *Server) serveHostControl(conn net.Conn, allowedOrigins []string) {
 		return
 	}
 
-	// Control read loop: answers JSON ping/pong and refreshes read deadline on any frame.
+	// Control read loop: answers JSON ping/pong, grant revocation, and refreshes read deadline on any frame.
 	defer s.removeAndCloseHost(entry, "host disconnected")
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(defaultControlReadTTL))
@@ -954,20 +1205,44 @@ func (s *Server) serveHostControl(conn net.Conn, allowedOrigins []string) {
 			ws.Cipher(payload, hdr.Mask, 0)
 		}
 		var msg struct {
-			Type string  `json:"type"`
-			Ts   float64 `json:"ts"`
+			Type     string  `json:"type"`
+			Ts       float64 `json:"ts"`
+			MinEpoch uint64  `json:"minEpoch"`
+			GrantID  string  `json:"grantId"`
 		}
 		if err := json.Unmarshal(payload, &msg); err != nil {
 			writeWSClose(conn, &entry.controlMu, ws.StateServerSide, ws.StatusPolicyViolation, "invalid json")
 			return
 		}
-		if msg.Type == "ping" {
+		switch msg.Type {
+		case "ping":
 			tsVal := msg.Ts
 			if tsVal == 0 {
 				tsVal = float64(s.nowFn().UnixMilli())
 			}
 			if err := entry.sendControlJSON(map[string]any{"type": "pong", "ts": tsVal}); err != nil {
 				return
+			}
+		case "revoke_grants":
+			entry.mu.Lock()
+			if msg.MinEpoch > entry.minGrantEpoch {
+				entry.minGrantEpoch = msg.MinEpoch
+			}
+			effectiveEpoch := entry.minGrantEpoch
+			entry.mu.Unlock()
+			if err := entry.sendControlJSON(map[string]any{"type": "grants_revoked", "minEpoch": effectiveEpoch}); err != nil {
+				return
+			}
+		case "revoke_grant":
+			if grantIDRe.MatchString(msg.GrantID) {
+				entry.mu.Lock()
+				if len(entry.revokedGrantIDs) < maxRevokedGrantsPerHost {
+					entry.revokedGrantIDs[msg.GrantID] = struct{}{}
+				}
+				entry.mu.Unlock()
+				if err := entry.sendControlJSON(map[string]any{"type": "grant_revoked", "grantId": msg.GrantID}); err != nil {
+					return
+				}
 			}
 		}
 	}
@@ -977,6 +1252,11 @@ func (s *Server) removeAndCloseHost(entry *hostEntry, reason string) {
 	s.mu.Lock()
 	if s.hosts[entry.fp] == entry {
 		delete(s.hosts, entry.fp)
+		if n := s.ipHosts[entry.clientIP] - 1; n <= 0 {
+			delete(s.ipHosts, entry.clientIP)
+		} else {
+			s.ipHosts[entry.clientIP] = n
+		}
 	}
 	s.mu.Unlock()
 	s.closeHostEntry(entry, reason)
@@ -997,13 +1277,13 @@ func (s *Server) closeHostEntry(entry *hostEntry, reason string) {
 	entry.mu.Unlock()
 
 	for _, sock := range idle {
-		_ = sock.conn.Close()
+		s.closeTrackedConn(sock.conn)
 	}
 	for _, w := range waiters {
 		close(w.ch)
 	}
 	writeWSClose(entry.control, &entry.controlMu, ws.StateServerSide, ws.StatusNormalClosure, reason)
-	_ = entry.control.Close()
+	s.closeTrackedConn(entry.control)
 }
 
 func (s *Server) handlePoolUpgrade(w http.ResponseWriter, r *http.Request) {
@@ -1013,6 +1293,10 @@ func (s *Server) handlePoolUpgrade(w http.ResponseWriter, r *http.Request) {
 	}
 	if !VerifyBearerToken(r.Header.Get("Authorization"), s.cfg.HostToken) {
 		writeJSONError(w, http.StatusUnauthorized, "invalid host token")
+		return
+	}
+	if !s.admitIPRate(s.clientIP(r)) {
+		writeJSONError(w, http.StatusTooManyRequests, "rate limit exceeded")
 		return
 	}
 
@@ -1075,6 +1359,7 @@ func (s *Server) handlePoolUpgrade(w http.ResponseWriter, r *http.Request) {
 	if rw != nil {
 		poolConn = wrapBufferedConn(rawConn, rw.Reader)
 	}
+	s.trackConn(poolConn)
 
 	s.registerPoolSocket(entry, poolConn, ticket)
 }
@@ -1083,7 +1368,7 @@ func (s *Server) registerPoolSocket(entry *hostEntry, poolConn net.Conn, ticket 
 	entry.mu.Lock()
 	if entry.closed {
 		entry.mu.Unlock()
-		_ = poolConn.Close()
+		s.closeTrackedConn(poolConn)
 		return
 	}
 
@@ -1096,7 +1381,7 @@ func (s *Server) registerPoolSocket(entry *hostEntry, poolConn net.Conn, ticket 
 			select {
 			case waiter.ch <- poolConn:
 			default:
-				_ = poolConn.Close()
+				s.closeTrackedConn(poolConn)
 			}
 			return
 		}
@@ -1111,7 +1396,7 @@ func (s *Server) registerPoolSocket(entry *hostEntry, poolConn net.Conn, ticket 
 		select {
 		case waiter.ch <- poolConn:
 		default:
-			_ = poolConn.Close()
+			s.closeTrackedConn(poolConn)
 		}
 		return
 	}
@@ -1132,7 +1417,7 @@ func (s *Server) registerPoolSocket(entry *hostEntry, poolConn net.Conn, ticket 
 
 	for _, d := range dropped {
 		writeWSClose(d.conn, &d.mu, ws.StateServerSide, ws.StatusNormalClosure, "pool full")
-		_ = d.conn.Close()
+		s.closeTrackedConn(d.conn)
 	}
 }
 
@@ -1144,28 +1429,62 @@ func (s *Server) handleStreamUpgrade(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	clientIP := s.clientIP(r)
-	if !s.admitIP(clientIP) {
-		writeJSONError(w, http.StatusTooManyRequests, "rate limit exceeded")
-		return
-	}
-
 	q := r.URL.Query()
 	targetFp := strings.ToLower(strings.TrimSpace(q.Get("target")))
-	if !hex64Re.MatchString(targetFp) {
-		writeJSONError(w, http.StatusBadRequest, "invalid target fingerprint")
-		return
-	}
-
-	if hopStatus, hopErr := s.verifyIncomingTransitHop(r, targetFp); hopErr != nil {
-		writeJSONError(w, hopStatus, hopErr.Error())
-		return
-	}
-
 	rt := strings.TrimSpace(q.Get("rt"))
+
+	var rateIP string
+	if strings.TrimSpace(r.Header.Get("X-Kiki-Relay-Hop")) != "" {
+		if !hex64Re.MatchString(targetFp) {
+			_ = s.admitIPRate(s.clientIP(r))
+			writeJSONError(w, http.StatusBadRequest, "invalid target fingerprint")
+			return
+		}
+		_, forwardedIP, hopStatus, hopErr := s.verifyIncomingTransitHop(r, targetFp, rt)
+		if hopErr != nil {
+			_ = s.admitIPRate(s.clientIP(r))
+			writeJSONError(w, hopStatus, hopErr.Error())
+			return
+		}
+		// Verified 1-leg transit peer: rate-limit and count streams per authenticated end-client IP,
+		// never collapsing distinct transit users into the ingress peer's single IP bucket.
+		rateIP = forwardedIP
+		if !s.admitIP(rateIP) {
+			writeJSONError(w, http.StatusTooManyRequests, "rate limit exceeded")
+			return
+		}
+	} else {
+		rateIP = s.clientIP(r)
+		if !s.admitIP(rateIP) {
+			writeJSONError(w, http.StatusTooManyRequests, "rate limit exceeded")
+			return
+		}
+		if !hex64Re.MatchString(targetFp) {
+			writeJSONError(w, http.StatusBadRequest, "invalid target fingerprint")
+			return
+		}
+	}
+
+	var minGrantEpoch uint64
+	var revokedGrantIDs map[string]struct{}
+	s.mu.Lock()
+	entry, ok := s.hosts[targetFp]
+	s.mu.Unlock()
+	if ok {
+		entry.mu.Lock()
+		minGrantEpoch = entry.minGrantEpoch
+		if len(entry.revokedGrantIDs) > 0 {
+			revokedGrantIDs = make(map[string]struct{}, len(entry.revokedGrantIDs))
+			for id := range entry.revokedGrantIDs {
+				revokedGrantIDs[id] = struct{}{}
+			}
+		}
+		entry.mu.Unlock()
+	}
+
 	if s.cfg.RequireTicket {
 		capKey := DeriveCapKey(s.serverSecret, targetFp)
-		if !VerifyStreamTicket(capKey, targetFp, rt, s.nowFn().Unix()) {
+		if !VerifyStreamTicketWithPolicy(capKey, targetFp, rt, s.nowFn().Unix(), minGrantEpoch, revokedGrantIDs) {
 			if s.cfg.VerifyURL == "" || rt == "" || !s.verifyViaWebhook(r.Context(), targetFp, rt) {
 				writeJSONError(w, http.StatusForbidden, "invalid or missing relay ticket")
 				return
@@ -1173,9 +1492,6 @@ func (s *Server) handleStreamUpgrade(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	s.mu.Lock()
-	entry, ok := s.hosts[targetFp]
-	s.mu.Unlock()
 	if !ok {
 		writeJSONError(w, http.StatusBadGateway, "target host offline")
 		return
@@ -1201,7 +1517,7 @@ func (s *Server) handleStreamUpgrade(w http.ResponseWriter, r *http.Request) {
 	entry.activeStreams++
 	entry.mu.Unlock()
 
-	if !s.acquireGlobalAndIPStream(clientIP) {
+	if !s.acquireGlobalAndIPStream(rateIP) {
 		entry.mu.Lock()
 		entry.activeStreams--
 		entry.mu.Unlock()
@@ -1210,7 +1526,7 @@ func (s *Server) handleStreamUpgrade(w http.ResponseWriter, r *http.Request) {
 	}
 
 	releaseAll := func() {
-		s.releaseGlobalAndIPStream(clientIP)
+		s.releaseGlobalAndIPStream(rateIP)
 		entry.mu.Lock()
 		entry.activeStreams--
 		entry.mu.Unlock()
@@ -1251,6 +1567,11 @@ func (s *Server) untrackConn(c net.Conn) {
 	s.mu.Unlock()
 }
 
+func (s *Server) closeTrackedConn(c net.Conn) {
+	s.untrackConn(c)
+	_ = c.Close()
+}
+
 func (s *Server) dispatchClientStream(entry *hostEntry, clientConn net.Conn) {
 	s.trackConn(clientConn)
 	defer s.untrackConn(clientConn)
@@ -1282,13 +1603,12 @@ func (s *Server) dispatchClientStream(entry *hostEntry, clientConn net.Conn) {
 		err := writeWSTextFrameLocked(candidate.conn, ws.StateServerSide, activateMsg, 3*time.Second)
 		candidate.mu.Unlock()
 		if err != nil {
-			_ = candidate.conn.Close()
+			s.closeTrackedConn(candidate.conn)
 			continue
 		}
 
 		// Notify host to replenish 1 warm pool socket (v1 compatible)
 		_ = entry.sendControlJSON(map[string]any{"type": "replenish", "need": 1})
-		s.trackConn(candidate.conn)
 		defer s.untrackConn(candidate.conn)
 		PumpWebSockets(clientConn, ws.StateServerSide, candidate.conn, ws.StateServerSide)
 		return
@@ -1353,13 +1673,12 @@ func (s *Server) dispatchClientStream(entry *hostEntry, clientConn net.Conn) {
 		err := writeWSTextFrame(poolConn, &poolMu, ws.StateServerSide, []byte(`{"type":"activate"}`))
 		_ = poolConn.SetWriteDeadline(time.Time{})
 		if err != nil {
-			_ = poolConn.Close()
+			s.closeTrackedConn(poolConn)
 			var mu sync.Mutex
 			writeWSClose(clientConn, &mu, ws.StateServerSide, ws.StatusInternalServerError, "pool activate failed")
 			_ = clientConn.Close()
 			return
 		}
-		s.trackConn(poolConn)
 		defer s.untrackConn(poolConn)
 		PumpWebSockets(clientConn, ws.StateServerSide, poolConn, ws.StateServerSide)
 
@@ -1372,7 +1691,7 @@ func (s *Server) dispatchClientStream(entry *hostEntry, clientConn net.Conn) {
 		select {
 		case extra, ok := <-waiter.ch:
 			if ok && extra != nil {
-				_ = extra.Close()
+				s.closeTrackedConn(extra)
 			}
 		default:
 		}

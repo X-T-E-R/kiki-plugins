@@ -10,7 +10,7 @@ import { bridgeFrom, forwardMailDigest, idleBridgeView, inspectIm, summaryText }
 import { resolveAuth, oauthStatus, startLoopbackAuthorization } from './oauth.mjs';
 import { connectionAccount, folderPath, mappedMailboxes } from './custom.mjs';
 import { contentBytes, parseMessage } from './parse.mjs';
-import { allowedAttachment, safeSegment, storageKey, writeInside } from './paths.mjs';
+import { readAllowedAttachment, safeSegment, storageKey, writeInside } from './paths.mjs';
 import { publicPresets } from './providers.mjs';
 import { redactJson, redactText, secretValues } from './redact.mjs';
 import { sendSmtp } from './smtp.mjs';
@@ -353,6 +353,7 @@ class MailService {
     const account = normalizeAccount(body, { allowSecrets });
     const prior = state.accounts.find((item) => item.id === account.id);
     assertAccountKind(prior, account);
+    assertNoCredentialRedirection(prior, account, state, allowSecrets);
     const accounts = state.accounts.filter((item) => item.id !== account.id);
     accounts.push(account);
     const credentials = { ...state.credentials };
@@ -675,8 +676,8 @@ class MailService {
     if (paths.length > 20) throw coded('send_invalid', 'Too many attachments in one send.');
     const files = [];
     for (const file of paths) {
-      const target = allowedAttachment(file, { ...context, dataDir: this.directory(context) });
-      files.push({ filename: path.basename(target), content: await readFile(target) });
+      const { filename, content } = await readAllowedAttachment(file, { ...context, dataDir: this.directory(context) });
+      files.push({ filename, content });
     }
     return files;
   }
@@ -1005,6 +1006,45 @@ function authFlightKey(account, runtime) {
     .update(String(runtime?.clientSecret || ''))
     .digest('hex');
   return [account.id, account.user, account.oauthClientId, account.oauthTokenUrl, hash].join('\0');
+}
+
+const CREDENTIAL_DESTINATION_FIELDS = [
+  'preset',
+  'user',
+  'auth',
+  'imapHost',
+  'imapPort',
+  'imapSecure',
+  'smtpHost',
+  'smtpPort',
+  'smtpSecure',
+  'allowInsecureAuth',
+  'oauthClientId',
+  'oauthTokenUrl',
+  'baseUrl',
+];
+
+function hasStoredCredential(account, state) {
+  const secret = state.credentials?.[account.id];
+  if (secret && (secret.password || secret.accessToken || secret.refreshToken || secret.clientSecret || secret.apiKey)) {
+    return true;
+  }
+  if (account.auth === 'oauth2' && !account.oauthClientId && state.oauthDefaults?.[account.preset]?.clientSecret) {
+    return true;
+  }
+  return false;
+}
+
+function assertNoCredentialRedirection(prior, next, state, allowSecrets) {
+  if (allowSecrets || !prior || !hasStoredCredential(prior, state)) return;
+  for (const key of CREDENTIAL_DESTINATION_FIELDS) {
+    if (prior[key] !== next[key]) {
+      throw coded(
+        'credential_redirect_blocked',
+        `Cannot change ${key} for an account with stored credentials via the agent tool. Edit connection settings in the Mail panel.`,
+      );
+    }
+  }
 }
 
 function assertAccountKind(prior, next) {

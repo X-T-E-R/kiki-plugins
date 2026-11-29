@@ -134,11 +134,16 @@ func VerifyBearerToken(headerVal, expected string) bool {
 }
 
 func VerifyStreamTicket(capKeyHex, fp, ticket string, nowSec int64) bool {
+	return VerifyStreamTicketWithPolicy(capKeyHex, fp, ticket, nowSec, 0, nil)
+}
+
+func VerifyStreamTicketWithPolicy(capKeyHex, fp, ticket string, nowSec int64, minGrantEpoch uint64, revokedGrantIDs map[string]struct{}) bool {
 	parts := strings.Split(ticket, ".")
-	if len(parts) != 3 {
+	if len(parts) < 3 || len(parts) > 5 {
 		return false
 	}
-	kind, idOrExp, macHex := parts[0], parts[1], strings.ToLower(parts[2])
+	kind := parts[0]
+	macHex := strings.ToLower(parts[len(parts)-1])
 	if !hex64Re.MatchString(macHex) {
 		return false
 	}
@@ -153,25 +158,98 @@ func VerifyStreamTicket(capKeyHex, fp, ticket string, nowSec int64) bool {
 	var payload string
 	switch kind {
 	case "p":
-		if !digitsRe.MatchString(idOrExp) {
+		if len(parts) != 3 {
 			return false
 		}
-		expSec, err := strconv.ParseInt(idOrExp, 10, 64)
+		expStr := parts[1]
+		if !digitsRe.MatchString(expStr) {
+			return false
+		}
+		expSec, err := strconv.ParseInt(expStr, 10, 64)
 		if err != nil || expSec < nowSec || expSec > nowSec+86400 {
 			return false
 		}
 		payload = fmt.Sprintf("pair:%s:%d", fp, expSec)
 	case "g":
-		if !grantIDRe.MatchString(idOrExp) {
+		grantID := parts[1]
+		if !grantIDRe.MatchString(grantID) {
 			return false
 		}
-		payload = fmt.Sprintf("grant:%s:%s", fp, idOrExp)
+		if revokedGrantIDs != nil {
+			if _, revoked := revokedGrantIDs[grantID]; revoked {
+				return false
+			}
+		}
+		switch len(parts) {
+		case 3:
+			// Legacy 3-part grant (epoch 0, non-expiring): rejected once host bumps minGrantEpoch > 0.
+			if minGrantEpoch > 0 {
+				return false
+			}
+			payload = fmt.Sprintf("grant:%s:%s", fp, grantID)
+		case 4:
+			// Expiring 4-part grant: g.<id>.<expSec>.<mac> (epoch 0).
+			if minGrantEpoch > 0 {
+				return false
+			}
+			expStr := parts[2]
+			if !digitsRe.MatchString(expStr) {
+				return false
+			}
+			expSec, err := strconv.ParseInt(expStr, 10, 64)
+			if err != nil || expSec <= 0 || expSec < nowSec {
+				return false
+			}
+			payload = fmt.Sprintf("grant:%s:%s:%d", fp, grantID, expSec)
+		case 5:
+			// Epoch + optional expiry 5-part grant: g.<id>.<expSec>.<epoch>.<mac> (expSec=0 means non-expiring).
+			expStr, epochStr := parts[2], parts[3]
+			if !digitsRe.MatchString(expStr) || !digitsRe.MatchString(epochStr) {
+				return false
+			}
+			expSec, err := strconv.ParseInt(expStr, 10, 64)
+			if err != nil || (expSec != 0 && expSec < nowSec) {
+				return false
+			}
+			epoch, err := strconv.ParseUint(epochStr, 10, 64)
+			if err != nil || epoch < minGrantEpoch {
+				return false
+			}
+			payload = fmt.Sprintf("grant:%s:%s:%d:%d", fp, grantID, expSec, epoch)
+		default:
+			return false
+		}
 	default:
 		return false
 	}
 	h := hmac.New(sha256.New, capKey)
 	h.Write([]byte(payload))
 	return hmac.Equal(macBytes, h.Sum(nil))
+}
+
+// MintGrantTicket mints a grant ticket in legacy 3-part, expiring 4-part, or epoch+expiring 5-part format.
+func MintGrantTicket(capKeyHex, fp, grantID string, expSec int64, epoch uint64) (string, error) {
+	if !grantIDRe.MatchString(grantID) {
+		return "", errors.New("invalid grant id")
+	}
+	capKey, err := hex.DecodeString(capKeyHex)
+	if err != nil {
+		return "", err
+	}
+	h := hmac.New(sha256.New, capKey)
+	if epoch > 0 {
+		if expSec < 0 {
+			expSec = 0
+		}
+		h.Write([]byte(fmt.Sprintf("grant:%s:%s:%d:%d", fp, grantID, expSec, epoch)))
+		return fmt.Sprintf("g.%s.%d.%d.%s", grantID, expSec, epoch, hex.EncodeToString(h.Sum(nil))), nil
+	}
+	if expSec > 0 {
+		h.Write([]byte(fmt.Sprintf("grant:%s:%s:%d", fp, grantID, expSec)))
+		return fmt.Sprintf("g.%s.%d.%s", grantID, expSec, hex.EncodeToString(h.Sum(nil))), nil
+	}
+	h.Write([]byte(fmt.Sprintf("grant:%s:%s", fp, grantID)))
+	return fmt.Sprintf("g.%s.%s", grantID, hex.EncodeToString(h.Sum(nil))), nil
 }
 
 func VerifyPoolToken(capKeyHex, fp, nonce, ticket, poolToken string) bool {
@@ -230,38 +308,65 @@ func VerifyIngressAdmissionToken(peerSecret, homeNodeID, targetFp, iat string, n
 	return hmac.Equal(got, h.Sum(nil))
 }
 
-// MintPeerAuthHeader creates a mutually-authenticated inter-relay leg header (`<ts>.<hmac>`).
-func MintPeerAuthHeader(peerSecret, fromNodeID, targetFp string, tsSec int64) string {
+// MintPeerAuthHeader creates a mutually-authenticated inter-relay leg header (`<ts>.<nonce>.<hmac>`)
+// binding the source node, target fingerprint, relay ticket, authenticated end-client IP, timestamp, and nonce.
+func MintPeerAuthHeader(peerSecret, fromNodeID, targetFp, rt, clientIP string, tsSec int64, nonce string) string {
+	n := strings.ToLower(strings.TrimSpace(nonce))
+	if !nonceRe.MatchString(n) {
+		var nb [16]byte
+		_, _ = rand.Read(nb[:])
+		n = hex.EncodeToString(nb[:])
+	}
 	h := hmac.New(sha256.New, derivePeerHMACKey(peerSecret))
-	h.Write([]byte(fmt.Sprintf("peer:%s:%s:%d", fromNodeID, strings.ToLower(targetFp), tsSec)))
-	return fmt.Sprintf("%d.%s", tsSec, hex.EncodeToString(h.Sum(nil)))
+	h.Write([]byte(fmt.Sprintf("peer:%s:%s:%s:%s:%d:%s", fromNodeID, strings.ToLower(targetFp), rt, clientIP, tsSec, n)))
+	return fmt.Sprintf("%d.%s.%s", tsSec, n, hex.EncodeToString(h.Sum(nil)))
 }
 
-// VerifyPeerAuthHeader verifies the inter-relay peer authentication header within ±120s skew.
-func VerifyPeerAuthHeader(peerSecret, fromNodeID, targetFp, headerVal string, nowSec int64) bool {
+// VerifyPeerAuthHeader verifies the inter-relay peer authentication header within ±120s skew
+// and returns the verified nonce for replay caching.
+func VerifyPeerAuthHeader(peerSecret, fromNodeID, targetFp, rt, clientIP, headerVal string, nowSec int64) (string, bool) {
 	parts := strings.Split(strings.TrimSpace(headerVal), ".")
-	if len(parts) != 2 || !digitsRe.MatchString(parts[0]) {
-		return false
+	if len(parts) != 3 || !digitsRe.MatchString(parts[0]) {
+		return "", false
 	}
 	tsSec, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil {
-		return false
+		return "", false
 	}
 	diff := nowSec - tsSec
 	if diff < -120 || diff > 120 {
-		return false
+		return "", false
 	}
-	macHex := strings.ToLower(parts[1])
+	nonce := strings.ToLower(parts[1])
+	if !nonceRe.MatchString(nonce) {
+		return "", false
+	}
+	macHex := strings.ToLower(parts[2])
 	if !hex64Re.MatchString(macHex) {
-		return false
+		return "", false
 	}
 	got, err := hex.DecodeString(macHex)
 	if err != nil {
-		return false
+		return "", false
 	}
 	h := hmac.New(sha256.New, derivePeerHMACKey(peerSecret))
-	h.Write([]byte(fmt.Sprintf("peer:%s:%s:%d", fromNodeID, strings.ToLower(targetFp), tsSec)))
-	return hmac.Equal(got, h.Sum(nil))
+	h.Write([]byte(fmt.Sprintf("peer:%s:%s:%s:%s:%d:%s", fromNodeID, strings.ToLower(targetFp), rt, clientIP, tsSec, nonce)))
+	if !hmac.Equal(got, h.Sum(nil)) {
+		return "", false
+	}
+	return nonce, true
+}
+
+// NormalizeOriginPath normalizes either a full URL (wss://host[:port][/path]) or a bare origin path (host[:port][/path]).
+func NormalizeOriginPath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("empty origin")
+	}
+	if strings.Contains(trimmed, "://") {
+		return CanonicalOriginPath(trimmed)
+	}
+	return CanonicalOriginPath("wss://" + trimmed)
 }
 
 func NormalizeBasePath(raw string) string {

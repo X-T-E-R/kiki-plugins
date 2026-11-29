@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -30,7 +31,25 @@ type TransitIngressHint struct {
 	IAT    string `json:"iat,omitempty"`
 }
 
-const transitIATTTLSec = 3600
+const (
+	transitIATTTLSec      = 3600
+	peerAuthReplayTTL     = 240 * time.Second
+)
+
+var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+
+func isLoopbackOrPrivateHost(host string) bool {
+	bare := strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
+	if bare == "localhost" || strings.HasSuffix(bare, ".local") || strings.HasSuffix(bare, ".ts.net") {
+		return true
+	}
+	addr, err := netip.ParseAddr(bare)
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || cgnatPrefix.Contains(addr)
+}
 
 func (s *Server) buildTransitIngressForHost(fp string) []TransitIngressHint {
 	if len(s.transitPeerIDs) == 0 {
@@ -83,6 +102,9 @@ func ParseTransitPeerSpec(spec string) (TransitPeer, error) {
 	if scheme != "wss" && scheme != "ws" {
 		return TransitPeer{}, fmt.Errorf("transit peer %q url must use wss:// or ws://", nodeID)
 	}
+	if scheme == "ws" && !isLoopbackOrPrivateHost(u.Hostname()) {
+		return TransitPeer{}, fmt.Errorf("transit peer %q requires wss:// for non-private hosts", nodeID)
+	}
 	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return TransitPeer{}, fmt.Errorf("transit peer %q url must not contain userinfo, query, or fragment", nodeID)
 	}
@@ -99,10 +121,10 @@ func ParseTransitPeerSpec(spec string) (TransitPeer, error) {
 }
 
 func (s *Server) handleTransitUpgrade(w http.ResponseWriter, r *http.Request) {
-	// Strict max 1 hop: reject any already-hopped transit request.
+	// Strict max 1 hop: reject any non-zero or malformed hop header.
 	if rawHop := strings.TrimSpace(r.Header.Get("X-Kiki-Relay-Hop")); rawHop != "" {
 		hop, err := strconv.Atoi(rawHop)
-		if err != nil || hop >= 1 {
+		if err != nil || hop != 0 {
 			writeJSONError(w, http.StatusBadRequest, "max_transit_hops_exceeded")
 			return
 		}
@@ -169,7 +191,8 @@ func (s *Server) handleTransitUpgrade(w http.ResponseWriter, r *http.Request) {
 	upstreamHeaders := http.Header{}
 	upstreamHeaders.Set("X-Kiki-Relay-Hop", "1")
 	upstreamHeaders.Set("X-Kiki-Relay-From", s.cfg.NodeID)
-	upstreamHeaders.Set("X-Kiki-Relay-Peer-Auth", MintPeerAuthHeader(peer.Secret, s.cfg.NodeID, targetFp, nowSec))
+	upstreamHeaders.Set("X-Kiki-Relay-Client-IP", clientIP)
+	upstreamHeaders.Set("X-Kiki-Relay-Peer-Auth", MintPeerAuthHeader(peer.Secret, s.cfg.NodeID, targetFp, rt, clientIP, nowSec, ""))
 
 	var upstreamStatus int
 	dialer := ws.Dialer{
@@ -201,6 +224,14 @@ func (s *Server) handleTransitUpgrade(w http.ResponseWriter, r *http.Request) {
 		}
 		if upstreamStatus == http.StatusBadRequest {
 			writeJSONError(w, http.StatusBadRequest, "home relay rejected transit request")
+			return
+		}
+		if upstreamStatus == http.StatusTooManyRequests {
+			writeJSONError(w, http.StatusTooManyRequests, "home relay rate limit exceeded")
+			return
+		}
+		if upstreamStatus == http.StatusServiceUnavailable {
+			writeJSONError(w, http.StatusServiceUnavailable, "home relay capacity reached")
 			return
 		}
 		writeJSONError(w, http.StatusBadGateway, "home relay transit dial failed")
@@ -240,26 +271,54 @@ func (s *Server) handleTransitUpgrade(w http.ResponseWriter, r *http.Request) {
 	}()
 }
 
-// verifyIncomingTransitHop enforces hop <= 1 and peer auth on /v1/stream when X-Kiki-Relay-Hop is sent.
-func (s *Server) verifyIncomingTransitHop(r *http.Request, targetFp string) (int, error) {
+// verifyIncomingTransitHop enforces hop == 1, authenticated end-client IP, peer auth MAC (covering rt+clientIP+nonce),
+// and replay protection on /v1/stream when X-Kiki-Relay-Hop is sent.
+func (s *Server) verifyIncomingTransitHop(r *http.Request, targetFp, rt string) (bool, string, int, error) {
 	rawHop := strings.TrimSpace(r.Header.Get("X-Kiki-Relay-Hop"))
 	if rawHop == "" {
-		return 0, nil
+		return false, "", 0, nil
 	}
 	hop, err := strconv.Atoi(rawHop)
-	if err != nil || hop < 1 || hop > 1 {
-		return http.StatusBadRequest, errors.New("max_transit_hops_exceeded")
+	if err != nil || hop != 1 {
+		return false, "", http.StatusBadRequest, errors.New("max_transit_hops_exceeded")
 	}
 	fromID := strings.TrimSpace(r.Header.Get("X-Kiki-Relay-From"))
 	peerAuth := strings.TrimSpace(r.Header.Get("X-Kiki-Relay-Peer-Auth"))
+	forwardedIP, okIP := normalizeIPString(r.Header.Get("X-Kiki-Relay-Client-IP"))
+	if !okIP {
+		return false, "", http.StatusBadRequest, errors.New("invalid transit client ip")
+	}
 	peer, ok := s.transitPeers[fromID]
 	if !ok {
-		return http.StatusForbidden, errors.New("untrusted transit ingress peer")
+		return false, "", http.StatusForbidden, errors.New("untrusted transit ingress peer")
 	}
-	if !VerifyPeerAuthHeader(peer.Secret, fromID, targetFp, peerAuth, s.nowFn().Unix()) {
-		return http.StatusForbidden, errors.New("invalid transit peer auth")
+	now := s.nowFn()
+	nonce, valid := VerifyPeerAuthHeader(peer.Secret, fromID, targetFp, rt, forwardedIP, peerAuth, now.Unix())
+	if !valid {
+		return false, "", http.StatusForbidden, errors.New("invalid transit peer auth")
 	}
-	return 0, nil
+	nonceKey := "peer:" + fromID + ":" + nonce
+	s.mu.Lock()
+	for k, exp := range s.usedNonces {
+		if !exp.After(now) {
+			delete(s.usedNonces, k)
+		}
+	}
+	if _, seen := s.usedNonces[nonceKey]; seen {
+		s.mu.Unlock()
+		return false, "", http.StatusForbidden, errors.New("replayed transit peer auth")
+	}
+	if len(s.usedNonces) >= maxNonceCacheEntries {
+		for k := range s.usedNonces {
+			delete(s.usedNonces, k)
+			if len(s.usedNonces) < maxNonceCacheEntries {
+				break
+			}
+		}
+	}
+	s.usedNonces[nonceKey] = now.Add(peerAuthReplayTTL)
+	s.mu.Unlock()
+	return true, forwardedIP, 0, nil
 }
 
 // Unused helper guard for explicit TLS config in tests.

@@ -110,6 +110,7 @@ func main() {
 		stateDir           = flag.String("state-dir", defaultStateDir, "Persistent state directory for secret file (RELAY_STATE_DIR)")
 		verifyURL          = flag.String("verify-url", envOr("RELAY_VERIFY_URL"), "Optional ticket verification webhook (RELAY_VERIFY_URL)")
 		trustProxy         = flag.Bool("trust-proxy", envBoolOr(false, "RELAY_TRUST_PROXY"), "Trust X-Forwarded-For / X-Forwarded-Host")
+		trustedProxyHops   = flag.Int("trusted-proxy-hops", envIntOr(1, "RELAY_TRUSTED_PROXY_HOPS"), "Number of trusted reverse proxy hops for X-Forwarded-For (RELAY_TRUSTED_PROXY_HOPS)")
 		noTicket           = flag.Bool("no-ticket", envBoolOr(false, "RELAY_NO_TICKET"), "Allow unticketed /v1/stream (testing only)")
 		tlsCert            = flag.String("tls-cert", envOr("RELAY_TLS_CERT"), "TLS certificate PEM file for direct :443 mode")
 		tlsKey             = flag.String("tls-key", envOr("RELAY_TLS_KEY"), "TLS private key PEM file for direct :443 mode")
@@ -123,6 +124,11 @@ func main() {
 		_ = transitPeerSpecs.Set(envPeers)
 	}
 	flag.Var(&transitPeerSpecs, "transit-peer", "Static 1-leg transit peer <nodeId>=<wssUrl>#<sharedSecret> (repeatable)")
+	var allowedOrigins multiFlag
+	if envAllowed := envOr("RELAY_ALLOWED_ORIGINS"); envAllowed != "" {
+		_ = allowedOrigins.Set(envAllowed)
+	}
+	flag.Var(&allowedOrigins, "allowed-origin", "Explicit allowed host-challenge origin path when serving multiple aliases (repeatable, RELAY_ALLOWED_ORIGINS)")
 	flag.Parse()
 
 	if *healthcheck {
@@ -152,6 +158,7 @@ func main() {
 		Port:               *port,
 		BasePath:           *basePath,
 		PublicURL:          *publicURL,
+		AllowedOrigins:     allowedOrigins,
 		Label:              *label,
 		NodeID:             *nodeID,
 		Region:             *region,
@@ -160,6 +167,7 @@ func main() {
 		StateDir:           *stateDir,
 		VerifyURL:          *verifyURL,
 		TrustProxy:         *trustProxy,
+		TrustedProxyHops:   *trustedProxyHops,
 		RequireTicket:      requireTicket,
 		TLSCertFile:        *tlsCert,
 		TLSKeyFile:         *tlsKey,

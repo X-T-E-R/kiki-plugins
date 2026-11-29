@@ -36,9 +36,11 @@ function messageRecord(raw, { accountId, expectedChatId, expectedTopicId, source
       fileId: typeof data?.file_id === 'string' ? data.file_id : undefined };
   });
   const replyToMessageId = parsed.replyTo === undefined ? undefined : protocolId(parsed.replyTo, 'reply ID', { signed: true });
+  const mentioned = parsed.mentions.some((item) => item.kind !== 'all' && item.id === accountId);
+  const mentionedAll = parsed.mentions.some((item) => item.kind === 'all');
   return { sourceMessageId: id, identity, time, text: parsed.text, segments,
     messageSeq: raw.message_seq === undefined ? undefined : protocolId(raw.message_seq, 'message_seq', { signed: true }),
-    mentioned: parsed.mentions.some((item) => item.kind === 'all' || item.id === accountId),
+    mentioned, ...(mentionedAll ? { mentionedAll: true } : {}),
     mentionIds: parsed.mentions.map((item) => item.id), replyToMessageId,
     attachments, deleted: raw.status === 'deleted' || undefined };
 }

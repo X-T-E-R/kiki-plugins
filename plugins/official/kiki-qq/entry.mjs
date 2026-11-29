@@ -6,6 +6,24 @@ const binding = new OfficialBinding();
 export function activate(context) { binding.activate(context); }
 export function deactivate() { binding.deactivate(); }
 
+function parseProbeUrl(raw) {
+  const normalized = String(raw || '').trim().replace(/\/+$/, '');
+  if (!normalized) return null;
+  try {
+    const url = new URL(normalized);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    if (url.username || url.password || url.search || url.hash) return null;
+    return { url, normalized };
+  } catch {
+    return null;
+  }
+}
+
+function isLoopbackHost(hostname) {
+  const bare = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  return bare === 'localhost' || bare === '127.0.0.1' || bare === '::1';
+}
+
 async function probeQqChannel(args = {}, context = {}) {
   const settings = context?.settings ?? binding.settings ?? {};
   const fetchFn = typeof context?.fetchImpl === 'function' ? context.fetchImpl : globalThis.fetch;
@@ -17,15 +35,26 @@ async function probeQqChannel(args = {}, context = {}) {
   try {
     if (target === 'official') {
       const appId = String(args?.appId || settings.official__appId || '').trim();
-      const appSecret = String(settings.official__appSecret || '').trim();
-      const tokenBase = String(args?.tokenBaseUrl || settings.official__tokenBaseUrl || 'https://bots.qq.com').trim().replace(/\/+$/, '');
+      const savedTokenBase = String(settings.official__tokenBaseUrl || 'https://bots.qq.com').trim();
+      const targetParsed = parseProbeUrl(args?.tokenBaseUrl || savedTokenBase);
+      if (!targetParsed) {
+        return { ok: false, target: 'official', code: 'invalid_url' };
+      }
+      if (targetParsed.url.protocol !== 'https:' && !isLoopbackHost(targetParsed.url.hostname)) {
+        return { ok: false, target: 'official', code: 'invalid_url' };
+      }
+      const savedParsed = parseProbeUrl(savedTokenBase);
+      const sameOrigin = Boolean(savedParsed && targetParsed.url.origin === savedParsed.url.origin);
+      const suppliedSecret = typeof args?.appSecret === 'string' ? args.appSecret.trim() : '';
+      const savedSecret = String(settings.official__appSecret || '').trim();
+      if (!sameOrigin && !suppliedSecret) {
+        return { ok: false, target: 'official', code: 'secret_required' };
+      }
+      const appSecret = suppliedSecret || (sameOrigin ? savedSecret : '');
       if (!appId || !appSecret) {
         return { ok: false, target: 'official', code: 'unconfigured' };
       }
-      if (!/^https?:\/\//.test(tokenBase)) {
-        return { ok: false, target: 'official', code: 'invalid_url' };
-      }
-      const res = await fetchFn(`${tokenBase}/app/getAppAccessToken`, {
+      const res = await fetchFn(`${targetParsed.normalized}/app/getAppAccessToken`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ appId, clientSecret: appSecret }),
@@ -55,15 +84,24 @@ async function probeQqChannel(args = {}, context = {}) {
       return { ok: false, target: 'official', code: 'auth_failed', latencyMs };
     }
 
-    const baseUrl = String(args?.baseUrl || settings.onebot__baseUrl || 'http://127.0.0.1:5700').trim().replace(/\/+$/, '');
-    const expectedSelfId = String(args?.selfId ?? settings.onebot__selfId ?? '').trim();
-    const accessToken = String(settings.onebot__accessToken || '').trim();
-    if (!/^https?:\/\//.test(baseUrl)) {
+    const savedBaseUrl = String(settings.onebot__baseUrl || 'http://127.0.0.1:5700').trim();
+    const targetParsed = parseProbeUrl(args?.baseUrl || savedBaseUrl);
+    if (!targetParsed) {
       return { ok: false, target: 'onebot', code: 'invalid_url' };
     }
+    const savedParsed = parseProbeUrl(savedBaseUrl);
+    const sameOrigin = Boolean(savedParsed && targetParsed.url.origin === savedParsed.url.origin);
+    const expectedSelfId = String(args?.selfId ?? settings.onebot__selfId ?? '').trim();
+    const hasSuppliedToken = typeof args?.accessToken === 'string';
+    const suppliedToken = hasSuppliedToken ? args.accessToken.trim() : '';
+    const savedToken = String(settings.onebot__accessToken || '').trim();
+    if (!sameOrigin && !hasSuppliedToken && savedToken) {
+      return { ok: false, target: 'onebot', code: 'secret_required' };
+    }
+    const accessToken = hasSuppliedToken ? suppliedToken : (sameOrigin ? savedToken : '');
     const headers = { 'content-type': 'application/json' };
     if (accessToken) headers.authorization = `Bearer ${accessToken}`;
-    const res = await fetchFn(`${baseUrl}/get_login_info`, {
+    const res = await fetchFn(`${targetParsed.normalized}/get_login_info`, {
       method: 'POST',
       headers,
       body: '{}',

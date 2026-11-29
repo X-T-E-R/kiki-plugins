@@ -7,7 +7,10 @@ import {
   timingSafeEqual,
   verify,
 } from 'node:crypto';
+import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import http from 'node:http';
+import { isIP } from 'node:net';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 const wsModule = await import(new URL('../vendor/ws/wrapper.mjs', import.meta.url).href).catch(() =>
@@ -19,16 +22,26 @@ export const RELAY_PROTOCOL_VERSION = 2;
 export const RELAY_WS_SUBPROTOCOL = 'kiki-relay-v1';
 
 const CHALLENGE_WINDOW_MS = 120_000;
-const REGISTER_TIMEOUT_MS = 10_000;
+const REGISTER_TIMEOUT_MS = 5_000;
 const OPEN_POOL_TIMEOUT_MS = 10_000;
 const HEARTBEAT_INTERVAL_MS = 25_000;
 const HEARTBEAT_TIMEOUT_MS = 15_000;
 const NONCE_REPLAY_TTL_MS = 60_000;
 const MAX_NONCE_CACHE = 4096;
 const CONTROL_MAX_PAYLOAD = 65_536;
-const STREAM_MAX_PAYLOAD = 16 * 1024 * 1024;
+const STREAM_MAX_PAYLOAD = 4 * 1024 * 1024;
 const BACKPRESSURE_HIGH_WATER = 1024 * 1024;
 const BACKPRESSURE_LOW_WATER = 256 * 1024;
+const DEFAULT_MAX_STREAMS_PER_HOST = 64;
+const DEFAULT_MAX_PENDING_WAITERS = 16;
+const DEFAULT_MAX_GLOBAL_STREAMS = 2048;
+const DEFAULT_MAX_HOSTS = 1024;
+const DEFAULT_MAX_HOSTS_PER_IP = 32;
+const DEFAULT_MAX_PRE_REGISTER_CONNS = 64;
+const DEFAULT_MAX_IP_RATE_BUCKETS = 8192;
+const MAX_REVOKED_GRANTS_PER_HOST = 1024;
+const RATE_BUCKET_PRUNE_INTERVAL_MS = 30_000;
+const GRANT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 function normalizeBasePath(raw) {
   const trimmed = String(raw ?? '').trim();
@@ -44,6 +57,64 @@ export function canonicalOriginPath(rawUrl) {
   const host = defaultPort ? parsed.hostname.toLowerCase() : parsed.host.toLowerCase();
   const pathname = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '');
   return `${host}${pathname}`;
+}
+
+export function normalizeOriginPath(raw) {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return undefined;
+  try {
+    return canonicalOriginPath(trimmed.includes('://') ? trimmed : `wss://${trimmed}`);
+  } catch {
+    return undefined;
+  }
+}
+
+function parsePersistedSecret(rawText) {
+  const s = String(rawText ?? '').trim();
+  if (!s) throw new Error('persisted secret file is empty');
+  const lower = s.toLowerCase();
+  if (/^[a-f0-9]{64}$/.test(lower)) return Buffer.from(lower, 'hex');
+  return createHash('sha256').update(s, 'utf8').digest();
+}
+
+async function loadOrCreateSecret(rawSecret, stateDir) {
+  if (rawSecret) {
+    return createHash('sha256').update(rawSecret, 'utf8').digest();
+  }
+  const dir = String(stateDir ?? '').trim();
+  if (!dir) {
+    return randomBytes(32);
+  }
+  const secretPath = path.join(dir, 'secret');
+  try {
+    return parsePersistedSecret(await readFile(secretPath, 'utf8'));
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const buf = randomBytes(32);
+  const tmpPath = path.join(dir, `.secret.tmp.${randomBytes(8).toString('hex')}`);
+  const fh = await open(tmpPath, 'wx', 0o600);
+  try {
+    await fh.writeFile(`${buf.toString('hex')}\n`, 'utf8');
+    await fh.sync();
+  } catch (err) {
+    await fh.close().catch(() => {});
+    await rm(tmpPath, { force: true }).catch(() => {});
+    throw err;
+  }
+  await fh.close();
+  try {
+    await rename(tmpPath, secretPath);
+  } catch (err) {
+    await rm(tmpPath, { force: true }).catch(() => {});
+    try {
+      return parsePersistedSecret(await readFile(secretPath, 'utf8'));
+    } catch {
+      throw err;
+    }
+  }
+  return buf;
 }
 
 export function formatShareUri({ publicUrl, label, token, role }) {
@@ -79,29 +150,90 @@ function verifyBearerToken(headerValue, expectedToken) {
   return timingSafeEqual(actualDigest, expectedDigest);
 }
 
-export function verifyStreamTicket(capKeyHex, fp, ticket, nowSec = Math.floor(Date.now() / 1000)) {
+export function verifyStreamTicket(
+  capKeyHex,
+  fp,
+  ticket,
+  nowSec = Math.floor(Date.now() / 1000),
+  policy = {},
+) {
   if (typeof ticket !== 'string') return false;
   const parts = ticket.split('.');
-  if (parts.length !== 3) return false;
-  const [kind, idOrExp, macHex] = parts;
+  if (parts.length < 3 || parts.length > 5) return false;
+  const kind = parts[0];
+  const macHex = parts[parts.length - 1];
   if (!macHex || !/^[a-f0-9]{64}$/i.test(macHex)) return false;
   let expectedHex;
   if (kind === 'p') {
-    if (!idOrExp || !/^\d{1,12}$/.test(idOrExp)) return false;
-    const expSec = Number(idOrExp);
+    if (parts.length !== 3) return false;
+    const expStr = parts[1];
+    if (!expStr || !/^\d{1,12}$/.test(expStr)) return false;
+    const expSec = Number(expStr);
     if (!Number.isSafeInteger(expSec) || expSec < nowSec || expSec > nowSec + 86_400) return false;
     expectedHex = createHmac('sha256', Buffer.from(capKeyHex, 'hex'))
       .update(`pair:${fp}:${expSec}`, 'utf8')
       .digest('hex');
   } else if (kind === 'g') {
-    if (!idOrExp || !/^[A-Za-z0-9_-]{1,64}$/.test(idOrExp)) return false;
+    const grantId = parts[1];
+    if (!grantId || !GRANT_ID_RE.test(grantId)) return false;
+    const minGrantEpoch = Number(policy?.minGrantEpoch ?? 0) || 0;
+    const revokedGrantIds = policy?.revokedGrantIds;
+    if (revokedGrantIds && revokedGrantIds.has(grantId)) return false;
+    let payload;
+    if (parts.length === 3) {
+      if (minGrantEpoch > 0) return false;
+      payload = `grant:${fp}:${grantId}`;
+    } else if (parts.length === 4) {
+      if (minGrantEpoch > 0) return false;
+      const expStr = parts[2];
+      if (!expStr || !/^\d{1,12}$/.test(expStr)) return false;
+      const expSec = Number(expStr);
+      if (!Number.isSafeInteger(expSec) || expSec <= 0 || expSec < nowSec) return false;
+      payload = `grant:${fp}:${grantId}:${expSec}`;
+    } else if (parts.length === 5) {
+      const expStr = parts[2];
+      const epochStr = parts[3];
+      if (!expStr || !/^\d{1,12}$/.test(expStr) || !epochStr || !/^\d{1,12}$/.test(epochStr)) return false;
+      const expSec = Number(expStr);
+      const epoch = Number(epochStr);
+      if (!Number.isSafeInteger(expSec) || (expSec !== 0 && expSec < nowSec)) return false;
+      if (!Number.isSafeInteger(epoch) || epoch < minGrantEpoch) return false;
+      payload = `grant:${fp}:${grantId}:${expSec}:${epoch}`;
+    } else {
+      return false;
+    }
     expectedHex = createHmac('sha256', Buffer.from(capKeyHex, 'hex'))
-      .update(`grant:${fp}:${idOrExp}`, 'utf8')
+      .update(payload, 'utf8')
       .digest('hex');
   } else {
     return false;
   }
   return timingSafeEqual(Buffer.from(macHex.toLowerCase(), 'hex'), Buffer.from(expectedHex, 'hex'));
+}
+
+export function mintGrantTicket(capKeyHex, fp, grantId, { expSec = 0, epoch = 0 } = {}) {
+  if (!GRANT_ID_RE.test(String(grantId ?? ''))) {
+    throw new Error('invalid grant id');
+  }
+  const key = Buffer.from(capKeyHex, 'hex');
+  const cleanExp = Number.isSafeInteger(expSec) && expSec > 0 ? expSec : 0;
+  const cleanEpoch = Number.isSafeInteger(epoch) && epoch > 0 ? epoch : 0;
+  if (cleanEpoch > 0) {
+    const mac = createHmac('sha256', key)
+      .update(`grant:${fp}:${grantId}:${cleanExp}:${cleanEpoch}`, 'utf8')
+      .digest('hex');
+    return `g.${grantId}.${cleanExp}.${cleanEpoch}.${mac}`;
+  }
+  if (cleanExp > 0) {
+    const mac = createHmac('sha256', key)
+      .update(`grant:${fp}:${grantId}:${cleanExp}`, 'utf8')
+      .digest('hex');
+    return `g.${grantId}.${cleanExp}.${mac}`;
+  }
+  const mac = createHmac('sha256', key)
+    .update(`grant:${fp}:${grantId}`, 'utf8')
+    .digest('hex');
+  return `g.${grantId}.${mac}`;
 }
 
 function verifyPoolToken(capKeyHex, fp, nonce, ticket, poolToken) {
@@ -118,13 +250,68 @@ function rawToBuffer(raw) {
   return Buffer.from(raw);
 }
 
-function clientIpFromRequest(req, trustProxy) {
+function normalizeIpString(raw) {
+  let s = String(raw ?? '').trim();
+  if (!s || s.length > 64) return undefined;
+  if (s.startsWith('[')) {
+    const closeIdx = s.indexOf(']');
+    if (closeIdx === -1) return undefined;
+    s = s.slice(1, closeIdx);
+  } else if (/^\d+\.\d+\.\d+\.\d+:\d+$/.test(s)) {
+    s = s.slice(0, s.lastIndexOf(':'));
+  }
+  if (s.toLowerCase().startsWith('::ffff:')) {
+    const v4 = s.slice(7);
+    if (isIP(v4) === 4) return v4;
+  }
+  if (isIP(s) !== 0) return s.toLowerCase();
+  return undefined;
+}
+
+function isLoopbackBindHost(host) {
+  const bare = String(host ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (bare === 'localhost' || bare === '::1') return true;
+  if (isIP(bare) === 4 && bare.startsWith('127.')) return true;
+  return false;
+}
+
+function extractRightmostXff(xffHeader, trustedProxyHops = 1) {
+  const hops = Math.max(1, Number.isInteger(trustedProxyHops) ? trustedProxyHops : 1);
+  const values = Array.isArray(xffHeader) ? xffHeader : (typeof xffHeader === 'string' ? [xffHeader] : []);
+  const maxScanBytes = 4096;
+  const maxEntries = 32;
+  let seen = 0;
+  let fallback;
+  for (let hi = values.length - 1; hi >= 0 && seen < maxEntries; hi -= 1) {
+    let h = String(values[hi] ?? '');
+    if (h.length > maxScanBytes) h = h.slice(h.length - maxScanBytes);
+    let end = h.length;
+    for (let i = h.length - 1; i >= -1 && seen < maxEntries; i -= 1) {
+      if (i === -1 || h.charCodeAt(i) === 44) {
+        const token = h.slice(i + 1, end).trim();
+        end = i;
+        if (!token) continue;
+        seen += 1;
+        const norm = normalizeIpString(token);
+        if (!norm) {
+          if (seen === hops) return undefined;
+          continue;
+        }
+        if (seen === hops) return norm;
+        fallback = norm;
+      }
+    }
+  }
+  return fallback;
+}
+
+function clientIpFromRequest(req, trustProxy, trustedProxyHops = 1) {
   if (trustProxy) {
     const xff = req.headers['x-forwarded-for'];
-    const first = (Array.isArray(xff) ? xff[0] : xff)?.split(',')[0]?.trim();
-    if (first) return first;
+    const parsed = extractRightmostXff(xff, trustedProxyHops);
+    if (parsed) return parsed;
   }
-  return req.socket.remoteAddress ?? 'unknown';
+  return normalizeIpString(req.socket.remoteAddress) ?? req.socket.remoteAddress ?? 'unknown';
 }
 
 function rejectHttpUpgrade(socket, statusCode, message) {
@@ -134,7 +321,8 @@ function rejectHttpUpgrade(socket, statusCode, message) {
         : statusCode === 404 ? 'Not Found'
           : statusCode === 429 ? 'Too Many Requests'
             : statusCode === 502 ? 'Bad Gateway'
-              : 'Bad Request';
+              : statusCode === 503 ? 'Service Unavailable'
+                : 'Bad Request';
   const body = JSON.stringify({ ok: false, error: message });
   if (socket.writable) {
     socket.end(
@@ -259,25 +447,54 @@ export async function startKikiRelayServer(options = {}) {
   const region = (options.region ?? process.env.RELAY_REGION ?? '').trim() || undefined;
   const verifyUrl = (options.verifyUrl ?? process.env.RELAY_VERIFY_URL ?? '').trim() || undefined;
   const trustProxy = Boolean(options.trustProxy ?? (process.env.RELAY_TRUST_PROXY === '1' || process.env.RELAY_TRUST_PROXY === 'true'));
+  const trustedProxyHops = Math.max(1, Number(options.trustedProxyHops ?? process.env.RELAY_TRUSTED_PROXY_HOPS ?? 1) || 1);
   const requireTicketRaw = options.requireTicket ?? process.env.RELAY_REQUIRE_TICKET;
   const requireTicket = requireTicketRaw === undefined
     ? true
     : (requireTicketRaw !== false && requireTicketRaw !== '0' && String(requireTicketRaw).toLowerCase() !== 'false');
   const maxWarmPool = Number(options.maxWarmPool ?? 8);
+  const maxStreamsPerHost = Number(options.maxStreamsPerHost ?? DEFAULT_MAX_STREAMS_PER_HOST);
+  const maxPendingWaiters = Number(options.maxPendingWaiters ?? DEFAULT_MAX_PENDING_WAITERS);
+  const maxGlobalStreams = Number(options.maxGlobalStreams ?? DEFAULT_MAX_GLOBAL_STREAMS);
   const maxStreamsPerIp = Number(options.maxStreamsPerIp ?? 32);
   const rateLimitPerMinute = Number(options.rateLimitPerMinute ?? 120);
+  const maxHosts = Number(options.maxHosts ?? DEFAULT_MAX_HOSTS);
+  const maxHostsPerIp = Number(options.maxHostsPerIp ?? DEFAULT_MAX_HOSTS_PER_IP);
+  const maxPreRegisterConns = Number(options.maxPreRegisterConns ?? DEFAULT_MAX_PRE_REGISTER_CONNS);
+  const maxPreRegPerIp = Math.max(1, Math.min(16, maxPreRegisterConns));
+  const maxIpRateBuckets = Number(options.maxIpRateBuckets ?? DEFAULT_MAX_IP_RATE_BUCKETS);
+  const registerTimeoutMs = Number(options.registerTimeoutMs ?? REGISTER_TIMEOUT_MS);
+  const nowFn = typeof options.nowFn === 'function' ? options.nowFn : () => Date.now();
   let probeDelayMs = Math.max(0, Number(options.probeDelayMs ?? 0) || 0);
 
   const rawSecret = (options.secret ?? process.env.RELAY_SERVER_SECRET ?? process.env.RELAY_SECRET ?? '').trim();
-  const serverSecret = rawSecret
-    ? createHash('sha256').update(rawSecret, 'utf8').digest()
-    : randomBytes(32);
+  const stateDir = (options.stateDir ?? process.env.RELAY_STATE_DIR ?? '').trim();
+  const serverSecret = await loadOrCreateSecret(rawSecret, stateDir);
 
   const configuredOriginPath = publicUrlRaw ? (() => {
     try { return canonicalOriginPath(publicUrlRaw); } catch { return undefined; }
   })() : undefined;
 
+  const rawAllowedOrigins = Array.isArray(options.allowedOrigins)
+    ? options.allowedOrigins
+    : String(process.env.RELAY_ALLOWED_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  const configuredOriginSet = new Set();
+  if (configuredOriginPath) configuredOriginSet.add(configuredOriginPath);
+  for (const rawAllowed of rawAllowedOrigins) {
+    const normalized = normalizeOriginPath(rawAllowed);
+    if (normalized) configuredOriginSet.add(normalized);
+  }
+  const configuredOrigins = [...configuredOriginSet];
+
+  if (configuredOrigins.length === 0 && !isLoopbackBindHost(host)) {
+    console.warn(`[kiki-relay] WARNING: RELAY_PUBLIC_URL is unset on non-loopback bind (${host}); host challenge origin falls back to request Host header. Set RELAY_PUBLIC_URL in production.`);
+  }
+
   const hosts = new Map();
+  const ipHosts = new Map();
+  const ipPreRegister = new Map();
+  let preRegisterActive = 0;
+  let globalStreams = 0;
   const usedNonces = new Map();
   const ipStreams = new Map();
   const ipRateBuckets = new Map();
@@ -294,18 +511,44 @@ export async function startKikiRelayServer(options = {}) {
     }
   };
 
-  const checkIpAdmission = (ip) => {
-    const active = ipStreams.get(ip) ?? 0;
-    if (active >= maxStreamsPerIp) return false;
-    const now = Date.now();
+  const pruneRateBuckets = (now) => {
+    for (const [ip, bucket] of ipRateBuckets) {
+      if (now - bucket.windowStart >= 60_000) {
+        ipRateBuckets.delete(ip);
+      }
+    }
+  };
+
+  const ratePruneTimer = setInterval(() => {
+    pruneRateBuckets(nowFn());
+  }, RATE_BUCKET_PRUNE_INTERVAL_MS);
+  ratePruneTimer.unref?.();
+
+  const checkIpRate = (ip) => {
+    const now = nowFn();
     let bucket = ipRateBuckets.get(ip);
-    if (!bucket || now - bucket.windowStart >= 60_000) {
-      bucket = { windowStart: now, count: 0 };
-      ipRateBuckets.set(ip, bucket);
+    if (!bucket) {
+      if (ipRateBuckets.size >= maxIpRateBuckets) {
+        pruneRateBuckets(now);
+        if (ipRateBuckets.size >= maxIpRateBuckets) return false;
+      }
+      ipRateBuckets.set(ip, { windowStart: now, count: 1 });
+      return true;
+    }
+    if (now - bucket.windowStart >= 60_000) {
+      bucket.windowStart = now;
+      bucket.count = 1;
+      return true;
     }
     if (bucket.count >= rateLimitPerMinute) return false;
     bucket.count += 1;
     return true;
+  };
+
+  const checkIpAdmission = (ip) => {
+    const active = ipStreams.get(ip) ?? 0;
+    if (active >= maxStreamsPerIp) return false;
+    return checkIpRate(ip);
   };
 
   const matchRouteSuffix = (pathname) => {
@@ -319,8 +562,11 @@ export async function startKikiRelayServer(options = {}) {
   };
 
   const resolveAllowedOriginPaths = (req, prefix) => {
+    // Strict origin binding when PublicURL or explicit allowedOrigins is configured.
+    if (configuredOrigins.length > 0) {
+      return [...configuredOrigins];
+    }
     const set = new Set();
-    if (configuredOriginPath) set.add(configuredOriginPath);
     const reqHost = String(req.headers.host ?? '').trim().toLowerCase();
     if (reqHost) {
       const strippedHost = reqHost.replace(/:(80|443)$/, '');
@@ -329,7 +575,8 @@ export async function startKikiRelayServer(options = {}) {
       if (prefix !== basePath) set.add(`${strippedHost}${prefix}`);
     }
     if (trustProxy && typeof req.headers['x-forwarded-host'] === 'string') {
-      const fwdHost = req.headers['x-forwarded-host'].split(',')[0].trim().toLowerCase().replace(/:(80|443)$/, '');
+      const parts = req.headers['x-forwarded-host'].split(',');
+      const fwdHost = parts[parts.length - 1].trim().toLowerCase().replace(/:(80|443)$/, '');
       if (fwdHost) {
         set.add(`${fwdHost}${prefix || basePath}`);
         if (prefix !== basePath) set.add(`${fwdHost}${prefix}`);
@@ -385,6 +632,9 @@ export async function startKikiRelayServer(options = {}) {
   const closeHostEntry = (fp, entry, reason = 'host disconnected') => {
     if (hosts.get(fp) === entry) {
       hosts.delete(fp);
+      const nextCount = (ipHosts.get(entry.clientIp) ?? 1) - 1;
+      if (nextCount <= 0) ipHosts.delete(entry.clientIp);
+      else ipHosts.set(entry.clientIp, nextCount);
     }
     clearInterval(entry.pingTimer);
     for (const item of entry.idlePool.splice(0)) {
@@ -411,14 +661,14 @@ export async function startKikiRelayServer(options = {}) {
     }
   };
 
-  controlWss.on('connection', (ws, req, allowedOriginPaths) => {
+  controlWss.on('connection', (ws, req, allowedOriginPaths, clientIp, releasePreReg) => {
     const nonce = randomBytes(16).toString('hex');
-    const challengeTs = Date.now();
+    const challengeTs = nowFn();
     let registeredFp = null;
 
     const regTimer = setTimeout(() => {
       if (!registeredFp) ws.close(1008, 'register timeout');
-    }, REGISTER_TIMEOUT_MS);
+    }, registerTimeoutMs);
     regTimer.unref?.();
 
     ws.send(JSON.stringify({ type: 'challenge', nonce, ts: challengeTs }));
@@ -441,7 +691,7 @@ export async function startKikiRelayServer(options = {}) {
           ws.close(1008, 'expected register');
           return;
         }
-        if (Math.abs(Date.now() - challengeTs) > CHALLENGE_WINDOW_MS) {
+        if (Math.abs(nowFn() - challengeTs) > CHALLENGE_WINDOW_MS) {
           ws.close(1008, 'challenge expired');
           return;
         }
@@ -480,14 +730,28 @@ export async function startKikiRelayServer(options = {}) {
           return;
         }
 
-        clearTimeout(regTimer);
-        registeredFp = fp;
-        const capKey = deriveCapKey(serverSecret, fp);
-
         const existing = hosts.get(fp);
         if (existing) {
+          if (existing.clientIp !== clientIp && (ipHosts.get(clientIp) ?? 0) >= maxHostsPerIp) {
+            ws.close(1013, 'host per-ip limit reached');
+            return;
+          }
           closeHostEntry(fp, existing, 'superseded');
+        } else {
+          if (hosts.size >= maxHosts) {
+            ws.close(1013, 'max hosts limit reached');
+            return;
+          }
+          if ((ipHosts.get(clientIp) ?? 0) >= maxHostsPerIp) {
+            ws.close(1013, 'host per-ip limit reached');
+            return;
+          }
         }
+
+        clearTimeout(regTimer);
+        releasePreReg();
+        registeredFp = fp;
+        const capKey = deriveCapKey(serverSecret, fp);
 
         let awaitingPong = false;
         const pingTimer = setInterval(() => {
@@ -503,16 +767,22 @@ export async function startKikiRelayServer(options = {}) {
 
         ws.on('pong', () => { awaitingPong = false; });
 
+        const initialEpoch = Number.isSafeInteger(msg.minGrantEpoch) && msg.minGrantEpoch > 0 ? msg.minGrantEpoch : 0;
         const entry = {
           fp,
+          clientIp,
           capKey,
           controlWs: ws,
           pingTimer,
+          minGrantEpoch: initialEpoch,
+          revokedGrantIds: new Set(),
+          activeStreams: 0,
           idlePool: [],
           pendingTickets: new Map(),
           fifoWaiters: [],
         };
         hosts.set(fp, entry);
+        ipHosts.set(clientIp, (ipHosts.get(clientIp) ?? 0) + 1);
 
         ws.once('close', () => {
           clearTimeout(regTimer);
@@ -527,13 +797,31 @@ export async function startKikiRelayServer(options = {}) {
         return;
       }
 
+      const activeEntry = hosts.get(registeredFp);
       if (msg?.type === 'ping') {
-        ws.send(JSON.stringify({ type: 'pong', ts: typeof msg.ts === 'number' ? msg.ts : Date.now() }));
+        ws.send(JSON.stringify({ type: 'pong', ts: typeof msg.ts === 'number' ? msg.ts : nowFn() }));
+      } else if (msg?.type === 'revoke_grants' && activeEntry) {
+        const nextEpoch = Number(msg.minEpoch);
+        if (Number.isSafeInteger(nextEpoch) && nextEpoch > activeEntry.minGrantEpoch) {
+          activeEntry.minGrantEpoch = nextEpoch;
+        }
+        ws.send(JSON.stringify({ type: 'grants_revoked', minEpoch: activeEntry.minGrantEpoch }));
+      } else if (msg?.type === 'revoke_grant' && activeEntry && typeof msg.grantId === 'string' && GRANT_ID_RE.test(msg.grantId)) {
+        if (activeEntry.revokedGrantIds.size < MAX_REVOKED_GRANTS_PER_HOST) {
+          activeEntry.revokedGrantIds.add(msg.grantId);
+        }
+        ws.send(JSON.stringify({ type: 'grant_revoked', grantId: msg.grantId }));
       }
     });
 
-    ws.once('close', () => clearTimeout(regTimer));
-    ws.once('error', () => clearTimeout(regTimer));
+    ws.once('close', () => {
+      clearTimeout(regTimer);
+      releasePreReg();
+    });
+    ws.once('error', () => {
+      clearTimeout(regTimer);
+      releasePreReg();
+    });
   });
 
   poolWss.on('connection', (poolWs, _req, fp, ticket) => {
@@ -592,23 +880,14 @@ export async function startKikiRelayServer(options = {}) {
     poolWs.once('error', removeIdle);
   });
 
-  streamWss.on('connection', (clientWs, _req, targetFp, clientIp) => {
-    ipStreams.set(clientIp, (ipStreams.get(clientIp) ?? 0) + 1);
-    let releasedIp = false;
-    const releaseIpSlot = () => {
-      if (releasedIp) return;
-      releasedIp = true;
-      const next = (ipStreams.get(clientIp) ?? 1) - 1;
-      if (next <= 0) ipStreams.delete(clientIp);
-      else ipStreams.set(clientIp, next);
-    };
-    clientWs.once('close', releaseIpSlot);
-    clientWs.once('error', releaseIpSlot);
+  streamWss.on('connection', (clientWs, _req, targetFp, clientIp, reservedEntry, releaseStreamSlot) => {
+    clientWs.once('close', releaseStreamSlot);
+    clientWs.once('error', releaseStreamSlot);
 
     const entry = hosts.get(targetFp);
-    if (!entry || entry.controlWs.readyState !== WebSocket.OPEN) {
+    if (!entry || entry !== reservedEntry || entry.controlWs.readyState !== WebSocket.OPEN) {
       clientWs.close(1013, 'host offline');
-      releaseIpSlot();
+      releaseStreamSlot();
       return;
     }
 
@@ -619,7 +898,13 @@ export async function startKikiRelayServer(options = {}) {
       } catch {
         // Control socket errors are handled by controlWs lifecycle.
       }
-      handoffPoolToClient(entry, clientWs, warmWs, releaseIpSlot);
+      handoffPoolToClient(entry, clientWs, warmWs, releaseStreamSlot);
+      return;
+    }
+
+    if (entry.fifoWaiters.length >= maxPendingWaiters) {
+      clientWs.close(1013, 'host waiter limit reached');
+      releaseStreamSlot();
       return;
     }
 
@@ -634,7 +919,7 @@ export async function startKikiRelayServer(options = {}) {
         const idx = entry.fifoWaiters.indexOf(waiter);
         if (idx !== -1) entry.fifoWaiters.splice(idx, 1);
         clientWs.close(1013, 'relay pool timeout');
-        releaseIpSlot();
+        releaseStreamSlot();
       }, OPEN_POOL_TIMEOUT_MS),
       resolve: (poolWs) => {
         if (settled) {
@@ -647,16 +932,16 @@ export async function startKikiRelayServer(options = {}) {
         if (idx !== -1) entry.fifoWaiters.splice(idx, 1);
         if (clientWs.readyState !== WebSocket.OPEN) {
           poolWs.terminate();
-          releaseIpSlot();
+          releaseStreamSlot();
           return;
         }
-        handoffPoolToClient(entry, clientWs, poolWs, releaseIpSlot);
+        handoffPoolToClient(entry, clientWs, poolWs, releaseStreamSlot);
       },
       reject: () => {
         if (settled) return;
         settled = true;
         clientWs.close(1013, 'host disconnected');
-        releaseIpSlot();
+        releaseStreamSlot();
       },
     };
     waiter.timer.unref?.();
@@ -670,7 +955,7 @@ export async function startKikiRelayServer(options = {}) {
       entry.pendingTickets.delete(openTicket);
       const idx = entry.fifoWaiters.indexOf(waiter);
       if (idx !== -1) entry.fifoWaiters.splice(idx, 1);
-      releaseIpSlot();
+      releaseStreamSlot();
     });
 
     try {
@@ -766,10 +1051,34 @@ export async function startKikiRelayServer(options = {}) {
         rejectHttpUpgrade(socket, 401, 'invalid host token');
         return;
       }
+      const clientIp = clientIpFromRequest(req, trustProxy, trustedProxyHops);
+      if (!checkIpRate(clientIp)) {
+        rejectHttpUpgrade(socket, 429, 'rate limit exceeded');
+        return;
+      }
+      if (preRegisterActive >= maxPreRegisterConns || (ipPreRegister.get(clientIp) ?? 0) >= maxPreRegPerIp) {
+        rejectHttpUpgrade(socket, 503, 'too many pending host registrations');
+        return;
+      }
+      preRegisterActive += 1;
+      ipPreRegister.set(clientIp, (ipPreRegister.get(clientIp) ?? 0) + 1);
+      let preRegReleased = false;
+      const releasePreReg = () => {
+        if (preRegReleased) return;
+        preRegReleased = true;
+        preRegisterActive = Math.max(0, preRegisterActive - 1);
+        const next = (ipPreRegister.get(clientIp) ?? 1) - 1;
+        if (next <= 0) ipPreRegister.delete(clientIp);
+        else ipPreRegister.set(clientIp, next);
+      };
       const allowedOriginPaths = resolveAllowedOriginPaths(req, matched.prefix);
-      controlWss.handleUpgrade(req, socket, head, (ws) => {
-        controlWss.emit('connection', ws, req, allowedOriginPaths);
-      });
+      try {
+        controlWss.handleUpgrade(req, socket, head, (ws) => {
+          controlWss.emit('connection', ws, req, allowedOriginPaths, clientIp, releasePreReg);
+        });
+      } catch {
+        releasePreReg();
+      }
       return;
     }
 
@@ -783,6 +1092,11 @@ export async function startKikiRelayServer(options = {}) {
         rejectHttpUpgrade(socket, 401, 'invalid host token');
         return;
       }
+      const clientIp = clientIpFromRequest(req, trustProxy, trustedProxyHops);
+      if (!checkIpRate(clientIp)) {
+        rejectHttpUpgrade(socket, 429, 'rate limit exceeded');
+        return;
+      }
       const fp = (parsedUrl.searchParams.get('fp') ?? '').toLowerCase();
       const nonce = (parsedUrl.searchParams.get('nonce') ?? '').toLowerCase();
       const poolToken = parsedUrl.searchParams.get('poolToken') ?? '';
@@ -791,7 +1105,7 @@ export async function startKikiRelayServer(options = {}) {
         rejectHttpUpgrade(socket, 400, 'invalid pool parameters');
         return;
       }
-      const now = Date.now();
+      const now = nowFn();
       pruneNonces(now);
       const nonceKey = `${fp}:${nonce}`;
       if (usedNonces.has(nonceKey)) {
@@ -823,7 +1137,7 @@ export async function startKikiRelayServer(options = {}) {
           return;
         }
       }
-      const clientIp = clientIpFromRequest(req, trustProxy);
+      const clientIp = clientIpFromRequest(req, trustProxy, trustedProxyHops);
       if (!checkIpAdmission(clientIp)) {
         rejectHttpUpgrade(socket, 429, 'rate limit exceeded');
         return;
@@ -842,9 +1156,38 @@ export async function startKikiRelayServer(options = {}) {
           rejectHttpUpgrade(socket, 502, 'target host offline');
           return;
         }
-        streamWss.handleUpgrade(req, socket, head, (ws) => {
-          streamWss.emit('connection', ws, req, targetFp, clientIp);
-        });
+        if (entry.activeStreams >= maxStreamsPerHost) {
+          rejectHttpUpgrade(socket, 503, 'host stream limit reached');
+          return;
+        }
+        if (entry.idlePool.length === 0 && entry.fifoWaiters.length >= maxPendingWaiters) {
+          rejectHttpUpgrade(socket, 503, 'host pending waiter limit reached');
+          return;
+        }
+        if (globalStreams >= maxGlobalStreams || (ipStreams.get(clientIp) ?? 0) >= maxStreamsPerIp) {
+          rejectHttpUpgrade(socket, 503, 'stream capacity reached');
+          return;
+        }
+        globalStreams += 1;
+        ipStreams.set(clientIp, (ipStreams.get(clientIp) ?? 0) + 1);
+        entry.activeStreams += 1;
+        let released = false;
+        const releaseStreamSlot = () => {
+          if (released) return;
+          released = true;
+          globalStreams = Math.max(0, globalStreams - 1);
+          const next = (ipStreams.get(clientIp) ?? 1) - 1;
+          if (next <= 0) ipStreams.delete(clientIp);
+          else ipStreams.set(clientIp, next);
+          entry.activeStreams = Math.max(0, entry.activeStreams - 1);
+        };
+        try {
+          streamWss.handleUpgrade(req, socket, head, (ws) => {
+            streamWss.emit('connection', ws, req, targetFp, clientIp, entry, releaseStreamSlot);
+          });
+        } catch {
+          releaseStreamSlot();
+        }
       };
 
       if (!requireTicket) {
@@ -852,7 +1195,11 @@ export async function startKikiRelayServer(options = {}) {
         return;
       }
 
-      if (verifyStreamTicket(capKey, targetFp, rt)) {
+      const hostEntryForPolicy = hosts.get(targetFp);
+      const ticketPolicy = hostEntryForPolicy
+        ? { minGrantEpoch: hostEntryForPolicy.minGrantEpoch, revokedGrantIds: hostEntryForPolicy.revokedGrantIds }
+        : {};
+      if (verifyStreamTicket(capKey, targetFp, rt, Math.floor(nowFn() / 1000), ticketPolicy)) {
         proceedStreamUpgrade();
         return;
       }
@@ -897,6 +1244,7 @@ export async function startKikiRelayServer(options = {}) {
   const stop = async () => {
     if (stopped) return;
     stopped = true;
+    clearInterval(ratePruneTimer);
     for (const [fp, entry] of [...hosts.entries()]) {
       try {
         if (entry.controlWs.readyState === WebSocket.OPEN) {
@@ -927,7 +1275,9 @@ export async function startKikiRelayServer(options = {}) {
     stats: () => ({
       registeredHosts: hosts.size,
       warmSockets: [...hosts.values()].reduce((acc, e) => acc + e.idlePool.length, 0),
-      activeClientStreams: [...ipStreams.values()].reduce((acc, n) => acc + n, 0),
+      activeClientStreams: globalStreams,
+      pendingWaiters: [...hosts.values()].reduce((acc, e) => acc + e.fifoWaiters.length, 0),
+      rateBucketCount: ipRateBuckets.size,
     }),
     setProbeDelayMs: (ms) => {
       probeDelayMs = Math.max(0, Number(ms) || 0);
@@ -943,11 +1293,14 @@ async function runCli() {
       port: { type: 'string' },
       'base-path': { type: 'string' },
       'public-url': { type: 'string' },
+      'allowed-origin': { type: 'string', multiple: true },
       name: { type: 'string' },
       token: { type: 'string' },
       secret: { type: 'string' },
+      'state-dir': { type: 'string' },
       'verify-url': { type: 'string' },
       'trust-proxy': { type: 'boolean' },
+      'trusted-proxy-hops': { type: 'string' },
       'no-ticket': { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
@@ -979,11 +1332,14 @@ async function runCli() {
     port: values.port ? Number(values.port) : undefined,
     basePath: values['base-path'],
     publicUrl: values['public-url'],
+    allowedOrigins: values['allowed-origin'],
     label: values.name,
     hostToken: values.token,
     secret: values.secret,
+    stateDir: values['state-dir'],
     verifyUrl: values['verify-url'],
     trustProxy: values['trust-proxy'],
+    trustedProxyHops: values['trusted-proxy-hops'] ? Number(values['trusted-proxy-hops']) : undefined,
     requireTicket: values['no-ticket'] ? false : undefined,
   });
 
