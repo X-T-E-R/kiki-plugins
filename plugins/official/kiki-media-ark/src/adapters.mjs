@@ -10,6 +10,7 @@ import {
   pending,
   failed,
   videoDownload,
+  isTransientError,
 } from '../../media-runtime/runtime.mjs';
 
 export function createAdapters(fetchImpl) {
@@ -123,13 +124,17 @@ export function createAdapters(fetchImpl) {
           try {
             result = await rt.json(rt.endpoint(`/contents/generations/tasks/${encodeURIComponent(handle.data.id)}`));
           } catch (error) {
-            if (/^http_(?:429|5\d\d)$/.test(error.code) || error.code === 'transport_error')
-              return pending(handle.data);
+            if (isTransientError(error))
+              return pending(handle.data, 'generation', [], error.retryAfterMs ?? 3000);
             throw error;
           }
-          if (['failed', 'cancelled', 'expired'].includes(result.status))
-            return failed(result.error ?? { code: result.status, message: `Ark task ${result.status}` });
-          if (result.status !== 'succeeded') return pending(handle.data);
+          const status = String(result.status ?? '').toLowerCase();
+          if (['failed', 'cancelled', 'canceled', 'expired'].includes(status))
+            return failed(result.error ?? { code: status, message: `Ark task ${status}` });
+          if (['', 'queued', 'running', 'pending', 'processing', 'in_progress', 'submitted'].includes(status))
+            return pending(handle.data);
+          if (status !== 'succeeded')
+            return failed(result.error ?? { code: 'unknown_status', message: `Ark task returned unexpected status: ${status}` });
           return videoDownload(
             handle,
             rt,

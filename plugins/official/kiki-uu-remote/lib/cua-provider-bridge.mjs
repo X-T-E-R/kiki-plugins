@@ -160,6 +160,7 @@ export function createCuaProviderBridge({
   let activeLeasePath = null;
   let endpoint = null;
   let authToken = null;
+  let humanPanelToken = null;
   let startedAtMs = 0;
   let updatedAtMs = 0;
   let heartbeatTimer = null;
@@ -190,6 +191,7 @@ export function createCuaProviderBridge({
       pid: process.pid,
       endpoint,
       authToken,
+      humanPanelToken,
       startedAtMs,
       updatedAtMs,
       ttlMs,
@@ -253,7 +255,11 @@ export function createCuaProviderBridge({
 
       if (req.method === 'POST' && pathname === '/v1/act') {
         const body = await readJsonBody(req);
-        const result = await uuService.actOnCuaTarget(body, latestContext);
+        const fromHumanPanel = verifyBearerToken(
+          req.headers['x-kiki-human-panel-token'] ? `Bearer ${String(req.headers['x-kiki-human-panel-token'])}` : '',
+          humanPanelToken,
+        );
+        const result = await uuService.actOnCuaTarget(body, latestContext, { fromHumanPanel });
         const status = result.ok ? 200 : (result.status || 409);
         const { status: _omitStatus, ...publicBody } = result;
         sendJson(res, status, publicBody);
@@ -262,7 +268,25 @@ export function createCuaProviderBridge({
 
       if (req.method === 'POST' && pathname === '/v1/takeover') {
         const body = await readJsonBody(req);
-        const result = await uuService.setTakeover(body, latestContext);
+        const fromHumanPanel = verifyBearerToken(
+          req.headers['x-kiki-human-panel-token'] ? `Bearer ${String(req.headers['x-kiki-human-panel-token'])}` : '',
+          humanPanelToken,
+        );
+        const result = await uuService.setTakeover(
+          { ...body, source: fromHumanPanel ? 'panel' : 'agent' },
+          latestContext,
+        );
+        if (result.ok === false) {
+          sendJson(res, result.status || 409, {
+            ok: false,
+            code: result.code || 'human_takeover_active',
+            targetId: result.targetId,
+            takeoverActive: result.takeoverActive,
+            controlledBy: result.controlledBy,
+            message: result.message,
+          });
+          return;
+        }
         sendJson(res, 200, {
           ok: true,
           targetId: result.targetId,
@@ -321,6 +345,7 @@ export function createCuaProviderBridge({
         await stop();
       }
       authToken = randomBytes(32).toString('hex');
+      humanPanelToken = randomBytes(32).toString('hex');
       startedAtMs = nowFn();
       updatedAtMs = startedAtMs;
       activeBusDir = targetBusDir;

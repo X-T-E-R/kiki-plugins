@@ -13,8 +13,12 @@ import {
   decode,
   events,
   mimeFor,
+  errorCode,
+  isTransientError,
+  MAX_DOWNLOAD_BYTES,
 } from '../../media-runtime/runtime.mjs';
-import { open, mkdir, rename } from 'node:fs/promises';
+import { open, mkdir, rename, rm } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
 const speechModels = [
@@ -214,14 +218,18 @@ export function createAdapters(fetchImpl) {
           try {
             response = await rt.json(rt.endpoint(`/v2/query/video_generation/${encodeURIComponent(handle.data.id)}`));
           } catch (error) {
-            if (/^http_(?:429|5\d\d)$/.test(error.code) || error.code === 'transport_error')
-              return pending(handle.data);
+            if (isTransientError(error))
+              return pending(handle.data, 'generation', [], error.retryAfterMs ?? 3000);
             throw error;
           }
           const task = response.task ?? {};
-          if (['failed', 'cancelled', 'expired'].includes(task.status))
-            return failed(task.error ?? { code: task.status, message: `MiniMax task ${task.status}` });
-          if (task.status !== 'succeeded') return pending(handle.data);
+          const status = String(task.status ?? '').toLowerCase();
+          if (['failed', 'cancelled', 'canceled', 'expired'].includes(status))
+            return failed(task.error ?? { code: status, message: `MiniMax task ${status}` });
+          if (['', 'pending', 'queued', 'queueing', 'preparing', 'processing', 'running', 'in_progress', 'submitted'].includes(status))
+            return pending(handle.data);
+          if (!['succeeded', 'success'].includes(status))
+            return failed(task.error ?? { code: 'unknown_status', message: `MiniMax task returned unexpected status: ${status}` });
           return videoDownload(
             handle,
             rt,
@@ -314,7 +322,8 @@ export function createAdapters(fetchImpl) {
           });
           await mkdir(ctx.stagingDir, { recursive: true });
           const target = path.join(ctx.stagingDir, `speech.${format}`);
-          const file = await open(`${target}.part`, 'w');
+          const temporary = `${target}.part-${randomUUID()}`;
+          const file = await open(temporary, 'wx');
           let terminal = false;
           let size = 0;
           let last;
@@ -328,6 +337,12 @@ export function createAdapters(fetchImpl) {
             last = event;
             if (event.data?.audio) {
               const chunk = decode(event.data.audio, 'hex');
+              if (size + chunk.length > MAX_DOWNLOAD_BYTES.audio) {
+                throw Object.assign(new Error(`Audio response exceeds the ${MAX_DOWNLOAD_BYTES.audio} bytes limit`), {
+                  code: 'payload_too_large',
+                  submission: 'accepted',
+                });
+              }
               await file.write(chunk);
               size += chunk.length;
             }
@@ -357,17 +372,21 @@ export function createAdapters(fetchImpl) {
             await file.close();
           }
           const artifacts = [];
-          if (size) {
-            await rename(`${target}.part`, target);
-            artifacts.push({
-              path: target,
-              name: `speech.${format}`,
-              kind: 'audio',
-              mime: mimeFor(format),
-              role: 'original',
-              complete: !streamError,
-              metadata: { sample_rate_hz: body.audio_setting.sample_rate, channels: body.audio_setting.channel },
-            });
+          try {
+            if (size) {
+              await rename(temporary, target);
+              artifacts.push({
+                path: target,
+                name: `speech.${format}`,
+                kind: 'audio',
+                mime: mimeFor(format),
+                role: 'original',
+                complete: !streamError,
+                metadata: { sample_rate_hz: body.audio_setting.sample_rate, channels: body.audio_setting.channel },
+              });
+            }
+          } finally {
+            await rm(temporary, { force: true });
           }
           if (streamError) return failed(streamError, 'accepted', artifacts);
           if (o.subtitle_enable) {
@@ -403,7 +422,7 @@ export function createAdapters(fetchImpl) {
                   code: 'subtitle_failed',
                   message: 'Audio complete; subtitles could not be delivered',
                   submission: 'accepted',
-                  items: [{ item: 'subtitles', code: error.code ?? 'subtitle_failed', message: error.message }],
+                  items: [{ item: 'subtitles', code: errorCode(error, 'subtitle_failed'), message: String(error?.message ?? error) }],
                 },
               };
             }

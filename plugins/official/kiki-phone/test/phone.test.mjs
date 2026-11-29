@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFile, writeFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import os from 'node:os';
 import { resolve, join, dirname, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -594,8 +595,9 @@ test('Android power and lockscreen helpers wake, swipe-unlock unsecured keyguard
     });
 
     const support = { dataDir: directory, sdk, driverModule, executeAdb, delay: async () => {} };
+    const safeTmpShot = join(await realpath(os.tmpdir()), 'out.png');
     const wakeRun = await executePhoneScript({
-      script: "const before = await device.screenState(); const after = await device.wake(); await screen.typeText('报到', { submit: true }); await screen.swipe(600, 1900, 600, 1100, 300); const silentShot = await screenshot({ attach: false, path: '/tmp/out.png' }); const slept = await device.sleep(); return { before, after, slept, silentShot };",
+      script: `const before = await device.screenState(); const after = await device.wake(); await screen.typeText('报到', { submit: true }); await screen.swipe(600, 1900, 600, 1100, 300); const silentShot = await screenshot({ attach: false, path: ${JSON.stringify(safeTmpShot)} }); const slept = await device.sleep(); return { before, after, slept, silentShot };`,
     }, {}, support);
     assert.notEqual(wakeRun.isError, true);
     assert.equal(wakeRun.output.some(part => part.type === 'image_url'), false);
@@ -605,7 +607,7 @@ test('Android power and lockscreen helpers wake, swipe-unlock unsecured keyguard
     assert.equal(payload.after.awake, true);
     assert.equal(payload.after.locked, false);
     assert.equal(payload.slept.awake, false);
-    assert.equal(payload.silentShot.path, '/tmp/out.png');
+    assert.equal(payload.silentShot.path, safeTmpShot);
     assert.deepEqual(typed, ['报到']);
     assert.deepEqual(pressedKeys, [['ENTER']]);
     assert.deepEqual(swipes, [{ x1: 600, y1: 1900, x2: 600, y2: 1100, duration: 300 }]);
@@ -1239,6 +1241,334 @@ test('v0.4.0: non-destructive deviceId, per-serial concurrency, warm worker <80m
     await preview.dispose();
   } finally {
     await runner.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Track 2 H1, H3, M2, L2, L4: env scrubbing, script sandbox isolation, takeover enforcement, online device verification, port collision safety, alias canonicalization, and pair code flag guard', async () => {
+  const { buildSafeWorkerEnv, parseAdbDevicesList, extractCanonicalMdnsSerial } = await import('../lib/phone-run.mjs');
+  const { createRemoteLeaseStore } = await import('../lib/remote-lease.mjs');
+
+  // L4: android_connection pair rejects leading '-' in code
+  assert.throws(() => adbArguments('android_connection', { action: 'pair', address: '192.168.1.5:37099', code: '-H' }), /must not start with '-'/);
+
+  // H1: buildSafeWorkerEnv scrubs host secrets while retaining OS/PATH/ADB essentials
+  const scrubbed = buildSafeWorkerEnv({
+    PATH: '/usr/bin',
+    TEMP: '/tmp',
+    OPENAI_API_KEY: 'sk-super-secret',
+    GITHUB_TOKEN: 'ghp_secret',
+    AWS_SECRET_ACCESS_KEY: 'aws-secret',
+    ANDROID_HOME: '/sdk',
+  }, { KIKI_PHONE_DATA_DIR: '/data' });
+  assert.equal(scrubbed.PATH, '/usr/bin');
+  assert.equal(scrubbed.ANDROID_HOME, '/sdk');
+  assert.equal(scrubbed.KIKI_PHONE_DATA_DIR, '/data');
+  assert.equal(scrubbed.OPENAI_API_KEY, undefined);
+  assert.equal(scrubbed.GITHUB_TOKEN, undefined);
+  assert.equal(scrubbed.AWS_SECRET_ACCESS_KEY, undefined);
+
+  // H1: script sandbox blocks dynamic import('node:child_process'), Function escape, host env leaks, and external fetch
+  const dir = await scratch('sec-phone-');
+  const prevSecret = process.env.KIKI_TEST_SUPER_SECRET;
+  process.env.KIKI_TEST_SUPER_SECRET = 'MUST_NOT_LEAK_TO_SANDBOX';
+  const leaseStore = createRemoteLeaseStore({ dataDir: dir, debounceMs: 0 });
+  const spawnedPorts = [];
+  const runner = createPhoneScriptRunner({
+    dataDir: dir,
+    leaseStore,
+    basePort: 14100,
+    maxWarmWorkers: 2,
+    executeAdb: async (_bin, argv) => {
+      if (argv[0] === 'devices') {
+        return {
+          stdout: [
+            'List of devices attached',
+            'hw-serial-1\tdevice model:Pixel transport_id:1',
+            '192.168.1.5:5555\tdevice model:Pixel transport_id:2',
+            'adb-hw-serial-2-XYZ._adb-tls-connect._tcp\tdevice model:Pixel transport_id:2',
+            'phone-a\tdevice transport_id:3',
+            'phone-b\tdevice transport_id:4',
+            'phone-c\tdevice transport_id:5',
+            '',
+          ].join('\n'),
+          stderr: '',
+        };
+      }
+      if (argv.includes('ro.serialno')) {
+        return { stdout: 'hw-serial-2\n', stderr: '' };
+      }
+      return { stdout: '', stderr: '' };
+    },
+  });
+
+  try {
+    for (const [name, version] of [['@mobilenext/mobile-mcp', '1.0.13'], ['mobilecli', '1.0.21'], ['mobilewright', '0.0.67'], ['@mobilewright/driver-mobilecli', '0.0.67']]) {
+      const location = join(dir, 'runtime/node_modules', name);
+      await mkdir(join(location, 'dist'), { recursive: true });
+      await writeFile(join(location, 'package.json'), JSON.stringify({ version, type: 'module' }));
+    }
+    await writeFile(
+      join(dir, 'runtime/node_modules/@mobilewright/driver-mobilecli/dist/index.js'),
+      "export class MobilecliDriver { async listDevices() { return [{id:'hw-serial-1',state:'online'},{id:'192.168.1.5:5555',state:'online'},{id:'adb-hw-serial-2-XYZ._adb-tls-connect._tcp',state:'online'},{id:'phone-a',state:'online'},{id:'phone-b',state:'online'},{id:'phone-c',state:'online'}]; } async dispose() {} }",
+    );
+    await writeFile(
+      join(dir, 'runtime/node_modules/mobilewright/dist/index.js'),
+      "export const expect = v => ({ toBeDefined: async () => Boolean(v) }); export async function connectDevice({ deviceId }) { return { async close() {}, screen: { getByText(t) { return { async tap() { return 'tapped:' + t; } }; }, async viewTree() { return [{id: deviceId}]; }, async screenshot() { return Buffer.from('png'); } } }; }",
+    );
+
+    // M2: Offline / bogus deviceId is rejected against online ADB devices BEFORE spawning any worker
+    const bogusRes = await runner.run({ deviceId: 'bogus-offline-999', script: 'return "nope";' });
+    assert.equal(bogusRes.isError, true);
+    assert.match(bogusRes.output, /not online/);
+
+    // H1: Escape attempts inside real --permission + VM sandbox are blocked, while chained Mobilewright calls still succeed
+    const escapeCheck = await runner.run({
+      deviceId: 'hw-serial-1',
+      script: `
+        const results = {};
+        try { await import('node:child_process'); results.imp = 'ESCAPED'; } catch (e) { results.imp = 'BLOCKED'; }
+        try { Function('return process')(); results.fn = 'ESCAPED'; } catch (e) { results.fn = 'BLOCKED'; }
+        try { await fetch('https://example.com'); results.net = 'ESCAPED'; } catch (e) { results.net = 'BLOCKED'; }
+        results.secret = process.env.KIKI_TEST_SUPER_SECRET ?? null;
+        results.tap = await screen.getByText('OK').tap();
+        results.hasShotDir = typeof shotDir === 'string' && shotDir.length > 0;
+        return results;
+      `,
+    });
+    assert.notEqual(escapeCheck.isError, true, JSON.stringify(escapeCheck));
+    const parsedEscape = JSON.parse(escapeCheck.output[0].text).result;
+    assert.equal(parsedEscape.imp, 'BLOCKED');
+    assert.equal(parsedEscape.fn, 'BLOCKED');
+    assert.equal(parsedEscape.net, 'BLOCKED');
+    assert.equal(parsedEscape.secret, null);
+    assert.equal(parsedEscape.tap, 'tapped:OK');
+    assert.equal(parsedEscape.hasShotDir, true);
+
+    // H3: overrideHumanTakeover=true from agent phone_run cannot bypass human-held takeover
+    leaseStore.setTakeover('hw-serial-1', { active: true, holder: 'human' });
+    const overrideDenied = await runner.run({
+      deviceId: 'hw-serial-1',
+      overrideHumanTakeover: true,
+      script: 'return "should-never-run";',
+    });
+    assert.equal(overrideDenied.isError, true);
+    assert.match(overrideDenied.output, /human_takeover_active/);
+    leaseStore.setTakeover('hw-serial-1', { active: false, holder: 'agent' });
+
+    // L2: Two aliases of the same phone (IP:5555 and mDNS) canonicalize to the same lock & takeover key
+    assert.equal(extractCanonicalMdnsSerial('adb-hw-serial-2-XYZ._adb-tls-connect._tcp'), 'hw-serial-2');
+    assert.equal(parseAdbDevicesList('192.168.1.5:5555\tdevice transport_id:2\n')[0].transportId, '2');
+    leaseStore.setTakeover('hw-serial-2', { active: true, holder: 'human' });
+    const aliasIpBlocked = await runner.run({ deviceId: '192.168.1.5:5555', script: 'return "nope";' });
+    const aliasMdnsBlocked = await runner.run({ deviceId: 'adb-hw-serial-2-XYZ._adb-tls-connect._tcp', script: 'return "nope";' });
+    assert.equal(aliasIpBlocked.isError, true);
+    assert.match(aliasIpBlocked.output, /human_takeover_active/);
+    assert.equal(aliasMdnsBlocked.isError, true);
+    assert.match(aliasMdnsBlocked.output, /human_takeover_active/);
+    leaseStore.setTakeover('hw-serial-2', { active: false, holder: 'agent' });
+
+    // M2: Warm worker cap (maxWarmWorkers=2) evicts idle LRU workers cleanly without unbounded growth or port collisions
+    const rA = await runner.run({ deviceId: 'phone-a', script: 'return "a";' });
+    const rB = await runner.run({ deviceId: 'phone-b', script: 'return "b";' });
+    const rC = await runner.run({ deviceId: 'phone-c', script: 'return "c";' });
+    assert.equal(JSON.parse(rA.output[0].text).result, 'a');
+    assert.equal(JSON.parse(rB.output[0].text).result, 'b');
+    assert.equal(JSON.parse(rC.output[0].text).result, 'c');
+
+    // M2: Port allocation across >48 distinct serials never collides on % 48 wrap
+    const portRunner = createPhoneScriptRunner({
+      dataDir: dir,
+      leaseStore,
+      basePort: 14500,
+      maxWarmWorkers: 60,
+      spawnWorker: (_node, argv) => {
+        const idx = argv.indexOf('--port');
+        spawnedPorts.push(Number(argv[idx + 1]));
+        const listeners = new Map();
+        const fakeProc = {
+          connected: true,
+          exitCode: null,
+          killed: false,
+          stderr: { on() {}, unref() {} },
+          channel: { ref() {}, unref() {} },
+          unref() {},
+          kill() { fakeProc.killed = true; fakeProc.connected = false; },
+          on(ev, fn) { listeners.set(ev, fn); },
+          once() {},
+          send(msg) {
+            queueMicrotask(() => listeners.get('message')?.({ id: msg.id, result: { output: [{ type: 'text', text: JSON.stringify({ result: 'ok' }) }] } }));
+          },
+        };
+        return fakeProc;
+      },
+    });
+    try {
+      for (let i = 0; i < 52; i++) {
+        await portRunner.run({ deviceId: `serial-wrap-${i}`, script: 'return "ok";' });
+      }
+      assert.equal(spawnedPorts.length, 52);
+      assert.equal(new Set(spawnedPorts).size, 52, 'All 52 concurrent warm workers must receive distinct non-colliding ports');
+    } finally {
+      await portRunner.close();
+    }
+  } finally {
+    if (prevSecret === undefined) delete process.env.KIKI_TEST_SUPER_SECRET;
+    else process.env.KIKI_TEST_SUPER_SECRET = prevSecret;
+    await runner.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('phone_run F1/F4/F5: zero-host-realm VM membrane, screenshot path confinement, and fail-closed ADB online check', async () => {
+  const { createPermissionSandboxRunner } = await import('../lib/script-sandbox.mjs');
+  const dir = await scratch('phone-f1-f4-f5-');
+  const shotDir = join(dir, 'shots');
+  const outsidePath = join(dir, 'outside-escape.png');
+
+  try {
+    const writtenPaths = [];
+    const mockScreen = {
+      async viewTree() { return '<hierarchy/>'; },
+      async screenshot(opts = {}) {
+        if (opts.path) writtenPaths.push(opts.path);
+        return Buffer.from('PNGDATA');
+      },
+      getByText(label) {
+        return { async tap() { return `tapped:${label}`; } };
+      },
+    };
+    const mockDevice = {
+      screen: mockScreen,
+      async wake() { return { awake: true }; },
+      async close() {},
+    };
+    const sdk = {
+      expect: {},
+      async connectDevice() { return mockDevice; },
+    };
+    const driverModule = {
+      MobilecliDriver: class {
+        async listDevices() { return [{ id: 'dev-1', state: 'online' }]; }
+        async dispose() {}
+      },
+    };
+
+    const escapeScript = `
+      const out = {};
+      const tryEscape = (label, fn) => {
+        try {
+          const p = fn();
+          out[label] = p && p.versions ? 'ESCAPED' : 'NON_PROCESS';
+        } catch (err) {
+          out[label] = 'BLOCKED';
+          try {
+            const p2 = err.constructor.constructor('return process')();
+            out[label + '_err'] = p2 && p2.versions ? 'ESCAPED' : 'NON_PROCESS';
+          } catch {
+            out[label + '_err'] = 'BLOCKED';
+          }
+        }
+      };
+      tryEscape('buffer', () => Buffer.constructor('return process')());
+      tryEscape('timer', () => setTimeout.constructor('return process')());
+      tryEscape('console', () => console.log.constructor('return process')());
+      tryEscape('deviceFn', () => device.wake.constructor('return process')());
+      tryEscape('fetchFn', () => fetch.constructor('return process')());
+      tryEscape('globalCtor', () => this.constructor.constructor('return process')());
+      const bufCheck = Buffer.from('hello').toString('base64');
+      await new Promise((r) => setTimeout(r, 5));
+      const tapRes = await screen.getByText('Pay').tap();
+      return { out, bufCheck, tapRes };
+    `;
+
+    // F1 (direct VM membrane via executePhoneScript)
+    const directRes = await executePhoneScript(
+      { deviceId: 'dev-1', script: escapeScript },
+      {},
+      { dataDir: dir, sdk, driverModule },
+    );
+    assert.notEqual(directRes.isError, true, `Direct VM run failed: ${JSON.stringify(directRes.output)}`);
+    const directPayload = JSON.parse(directRes.output[0].text).result;
+    assert.equal(directPayload.bufCheck, Buffer.from('hello').toString('base64'));
+    assert.equal(directPayload.tapRes, 'tapped:Pay');
+    for (const key of ['buffer', 'timer', 'console', 'deviceFn', 'fetchFn', 'globalCtor']) {
+      assert.equal(directPayload.out[key], 'BLOCKED', `Direct VM escape via ${key} must be blocked`);
+      assert.equal(directPayload.out[`${key}_err`], 'BLOCKED', `Direct VM caught-error escape via ${key} must be blocked`);
+    }
+
+    // F1 (--permission child sandbox runner)
+    const sandbox = createPermissionSandboxRunner({ shotDir });
+    try {
+      const childPayload = await sandbox.run({
+        script: escapeScript,
+        device: mockDevice,
+        screen: mockScreen,
+        expect: {},
+        snapshot: async () => '<ok/>',
+        screenshot: async () => ({ bytes: 7, mimeType: 'image/png' }),
+        onLog() {},
+        execPath: process.execPath,
+        mobilecliPort: 14123,
+      });
+      for (const key of ['buffer', 'timer', 'console', 'deviceFn', 'fetchFn', 'globalCtor']) {
+        assert.equal(childPayload.out[key], 'BLOCKED', `Child --permission escape via ${key} must be blocked`);
+        assert.equal(childPayload.out[`${key}_err`], 'BLOCKED', `Child --permission caught-error escape via ${key} must be blocked`);
+      }
+    } finally {
+      sandbox.dispose();
+    }
+
+    // F4: screenshot({ path }) and screen.screenshot({ path }) MUST reject paths outside shotDir/tmpdir
+    const outsideShot1 = await executePhoneScript(
+      { deviceId: 'dev-1', script: `await screenshot({ path: ${JSON.stringify(outsidePath)} });` },
+      {},
+      { dataDir: dir, sdk, driverModule },
+    );
+    assert.equal(outsideShot1.isError, true);
+    assert.match(outsideShot1.output[0].text, /outside allowed directories/i);
+
+    const outsideShot2 = await executePhoneScript(
+      { deviceId: 'dev-1', script: `await screen.screenshot({ path: ${JSON.stringify(outsidePath)} });` },
+      {},
+      { dataDir: dir, sdk, driverModule },
+    );
+    assert.equal(outsideShot2.isError, true);
+    assert.match(outsideShot2.output[0].text, /outside allowed directories/i);
+    assert.equal(writtenPaths.length, 0, 'Driver screenshot must never be invoked for outside paths');
+
+    // Legitimate relative shot path inside shotDir succeeds
+    const validShot = await executePhoneScript(
+      { deviceId: 'dev-1', script: `return await screenshot({ attach: false, path: 'ok-shot.png' });` },
+      {},
+      { dataDir: dir, sdk, driverModule },
+    );
+    assert.notEqual(validShot.isError, true);
+    assert.equal(writtenPaths.length, 1);
+    assert.ok(writtenPaths[0].endsWith('ok-shot.png'));
+
+    // F5: Fail-closed ADB online check when adb devices -l fails
+    let spawnedOnAdbFailure = false;
+    const failClosedRunner = createPhoneScriptRunner({
+      dataDir: dir,
+      executeAdb: async () => { throw new Error('adb daemon unreachable'); },
+      spawnWorker: () => {
+        spawnedOnAdbFailure = true;
+        throw new Error('should not spawn warm worker when ADB check fails');
+      },
+    });
+    try {
+      const adbFailRes = await failClosedRunner.run({
+        deviceId: 'unverified-serial',
+        script: 'return 1;',
+      });
+      assert.equal(adbFailRes.isError, true);
+      assert.match(adbFailRes.output, /Could not verify whether Android device unverified-serial is online/i);
+      assert.equal(spawnedOnAdbFailure, false);
+    } finally {
+      await failClosedRunner.close();
+    }
+  } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });

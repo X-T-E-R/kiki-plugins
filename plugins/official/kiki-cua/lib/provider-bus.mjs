@@ -185,6 +185,9 @@ export async function discoverCuaProviders({
       pid: raw.pid,
       endpoint: raw.endpoint,
       authToken: raw.authToken,
+      ...(typeof raw.humanPanelToken === 'string' && raw.humanPanelToken.length >= 16
+        ? { humanPanelToken: raw.humanPanelToken }
+        : {}),
       startedAtMs: Number(raw.startedAtMs) || updatedAtMs,
       updatedAtMs,
       ttlMs,
@@ -195,7 +198,13 @@ export async function discoverCuaProviders({
   return { providers, rejected };
 }
 
-async function requestProviderJson(provider, method, routePath, body = undefined, { signal, timeoutMs = 15_000 } = {}) {
+async function requestProviderJson(
+  provider,
+  method,
+  routePath,
+  body = undefined,
+  { signal, timeoutMs = 15_000, fromHumanPanel = false } = {},
+) {
   if (!isValidLoopbackEndpoint(provider?.endpoint)) {
     throw new Error(`Refusing non-loopback CUA provider endpoint: ${String(provider?.endpoint)}`);
   }
@@ -207,6 +216,9 @@ async function requestProviderJson(provider, method, routePath, body = undefined
     Authorization: `Bearer ${provider.authToken}`,
     Accept: 'application/json',
   };
+  if (fromHumanPanel && typeof provider.humanPanelToken === 'string' && provider.humanPanelToken.length >= 16) {
+    headers['X-Kiki-Human-Panel-Token'] = provider.humanPanelToken;
+  }
   let payload;
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';

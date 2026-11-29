@@ -497,8 +497,13 @@ export class RfbClient extends EventEmitter {
         const outcome = await this.#negotiateSecurity(t);
         t.write(Buffer.from([this.#options.shared === false ? 0 : 1]));
         const init = await r.read(24);
-        this.width = init.readUInt16BE(0);
-        this.height = init.readUInt16BE(2);
+        const initWidth = init.readUInt16BE(0);
+        const initHeight = init.readUInt16BE(2);
+        if (initWidth < 1 || initHeight < 1 || initWidth > 8192 || initHeight > 8192 || initWidth * initHeight > 33_554_432) {
+            throw protocolError(`server framebuffer size ${initWidth}×${initHeight} exceeds safe limit (8192 max side, 33554432 max pixels)`);
+        }
+        this.width = initWidth;
+        this.height = initHeight;
         this.serverPixelFormat = readPixelFormat(init, 4);
         validatePixelFormat(this.serverPixelFormat, true);
         const nameLength = init.readUInt32BE(20);
@@ -794,6 +799,9 @@ export class RfbClient extends EventEmitter {
         }
     }
     #resize(width, height, screens) {
+        if (width < 1 || height < 1 || width > 8192 || height > 8192 || width * height > 33_554_432) {
+            throw protocolError(`desktop resize ${width}×${height} exceeds safe limit (8192 max side, 33554432 max pixels)`);
+        }
         const changed = width !== this.width || height !== this.height;
         this.screens = screens;
         this.width = width;

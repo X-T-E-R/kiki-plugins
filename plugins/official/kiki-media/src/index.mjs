@@ -68,18 +68,41 @@ function sourceSettings(source, manifest, stored = {}, includeSecrets = false) {
   return values;
 }
 
+function sameOrigin(a, b) {
+  try {
+    return new URL(String(a)).origin === new URL(String(b)).origin;
+  } catch {
+    return false;
+  }
+}
+
 async function inspectSource(manifest, args = {}, context = {}) {
   const source = manifest['x-kiki'].mediaSources.find((item) => item.id === args.sourceId) ?? manifest['x-kiki'].mediaSources[0];
   if (!source) return { error: 'unknown source' };
   const props = manifest['x-kiki'].settings.schema.properties;
-  const effective = sourceSettings(source, manifest, context.settings, true);
+  const storedEffective = sourceSettings(source, manifest, context.settings, true);
+  const effective = { ...storedEffective };
+  let baseUrlOverridden = false;
+  let apiKeyOverridden = false;
   if (args.overrides && typeof args.overrides === 'object') {
     for (const [fullKey, val] of Object.entries(args.overrides)) {
       if (!fullKey.startsWith(source.settingsPrefix)) continue;
-      if (props[fullKey]?.secret === true) continue;
       const localKey = fullKey.slice(source.settingsPrefix.length);
-      effective[localKey] = val === '' ? undefined : val;
+      if (props[fullKey]?.secret === true) {
+        if (localKey === 'apiKey' && typeof val === 'string' && val.trim() !== '') {
+          effective.apiKey = val;
+          apiKeyOverridden = true;
+        }
+        continue;
+      }
+      const nextVal = val === '' ? undefined : val;
+      if (localKey === 'baseUrl') baseUrlOverridden = true;
+      effective[localKey] = nextVal;
     }
+  }
+  // Do not send a stored API key to a different, unsaved baseUrl origin unless an explicit apiKey override was also supplied.
+  if (baseUrlOverridden && !apiKeyOverridden && !sameOrigin(storedEffective.baseUrl, effective.baseUrl)) {
+    effective.apiKey = undefined;
   }
   const nonSecret = { ...effective };
   delete nonSecret.apiKey;

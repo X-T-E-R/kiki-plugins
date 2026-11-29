@@ -346,7 +346,7 @@ export function adbArguments(name, args) {
   if (name === 'android_connection') {
     switch (args.action) {
       case 'devices': return ['devices', '-l'];
-      case 'pair': return ['pair', target(args.address, 'address'), nonempty(args.code, 'code')];
+      case 'pair': return ['pair', target(args.address, 'address'), target(args.code, 'code')];
       case 'connect': return ['connect', target(args.address, 'address')];
       case 'disconnect': return ['disconnect', target(args.address, 'address')];
       default: throw new Error('Choose devices, pair, connect, disconnect or select.');

@@ -1,4 +1,4 @@
-import { runtime, check, options, fields, guarded, pending, failed } from '../../media-runtime/runtime.mjs';
+import { runtime, check, options, fields, guarded, pending, failed, errorCode, isTransientError, isPermanentDownloadError } from '../../media-runtime/runtime.mjs';
 import { randomUUID } from 'node:crypto';
 
 function collect(value, kind, outputs = []) {
@@ -111,7 +111,7 @@ export function createAdapters(fetchImpl) {
         try {
           response = await rt.json(rt.endpoint(`/history/${encodeURIComponent(handle.data.id)}`));
         } catch (error) {
-          if (/^http_(?:429|5\d\d)$/.test(error.code) || error.code === 'transport_error') return pending(handle.data);
+          if (isTransientError(error)) return pending(handle.data, 'generation', [], error.retryAfterMs ?? 3000);
           throw error;
         }
         const history = response[handle.data.id];
@@ -154,14 +154,36 @@ export function createAdapters(fetchImpl) {
             }`;
             artifacts.push(await rt.download(rt.endpoint(`/view?${query}`), name, item.kind));
           } catch (error) {
-            errors.push({ item: item.filename, code: error.code ?? 'download_failed', message: error.message });
+            if (errorCode(error, '') === 'local_stopped') throw error;
+            errors.push({
+              item: item.filename,
+              code: errorCode(error, 'download_failed'),
+              message: String(error?.message ?? error),
+              permanent: isPermanentDownloadError(error),
+              retryAfterMs: error?.retryAfterMs,
+            });
           }
         }
-        if (errors.length > 0)
+        if (errors.length > 0) {
+          if (errors.every((e) => e.permanent)) {
+            return failed(
+              {
+                code: 'download_failed',
+                message: 'ComfyUI output download failed permanently',
+                items: errors.map(({ item, code, message }) => ({ item, code, message })),
+              },
+              'accepted',
+              artifacts
+            );
+          }
+          const attempts = (Number(handle.data?.downloadRetries) || 0) + 1;
+          const retryHint = Math.max(0, ...errors.map((e) => e.retryAfterMs ?? 0));
+          const backoffMs = Math.min(60_000, Math.max(retryHint, 3000 * 2 ** Math.min(attempts - 1, 5)));
           return {
-            ...pending(handle.data, 'download', artifacts),
+            ...pending({ ...handle.data, downloadRetries: attempts }, 'download', artifacts, backoffMs),
             warnings: errors.map((e) => `${e.item}: ${e.message}`),
           };
+        }
         return { state: 'complete', artifacts };
       }, 'accepted'),
   };

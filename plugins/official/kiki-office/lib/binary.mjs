@@ -79,47 +79,93 @@ export async function installPinnedBinary({ consent, destination, fetchRelease =
 }
 
 function terminateChild(child) {
-  if (!child) return;
+  if (!child) return undefined;
   if (process.platform === 'win32' && child.pid) {
     const killer = spawn(path.join(process.env.SystemRoot || 'C:/Windows', 'System32/taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], {
       windowsHide: true,
       stdio: 'ignore',
       shell: false,
     });
-    killer.once('error', () => { try { child.kill(); } catch {} });
-  } else {
-    try { child.kill(); } catch {}
+    killer.once('error', () => { try { child.kill('SIGKILL'); } catch {} });
+    return undefined;
   }
+  if (child.pid) {
+    try { process.kill(-child.pid, 'SIGTERM'); } catch {
+      try { child.kill('SIGTERM'); } catch {}
+    }
+    const force = setTimeout(() => {
+      try { process.kill(-child.pid, 'SIGKILL'); } catch {
+        try { child.kill('SIGKILL'); } catch {}
+      }
+    }, 2000);
+    force.unref?.();
+    return force;
+  }
+  try { child.kill('SIGTERM'); } catch {}
+  return undefined;
 }
 
-export async function runProcess(binary, args, { input, signal, maxBytes = 64 * 1024, timeoutMs = 30_000 } = {}) {
+export async function runProcess(binary, args, { input, signal, maxBytes = 64 * 1024, timeoutMs = 30_000, killGraceMs = 2_500 } = {}) {
   if (signal?.aborted) {
     throw new OfficeError('CANCELLED', 'OfficeCLI call was cancelled.', 'Retry the operation if it is still needed.');
   }
   return new Promise((resolve, reject) => {
-    const child = spawn(binary, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...ENV } });
+    const child = spawn(binary, args, {
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, ...ENV },
+    });
     let stdout = '';
     let stderr = '';
     let failed;
     let settled = false;
+    let forceKillTimer;
+    let postKillTimer;
     const finish = (err, value) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
+      clearTimeout(forceKillTimer);
+      clearTimeout(postKillTimer);
       signal?.removeEventListener('abort', abort);
       if (err) reject(err);
       else resolve(value);
     };
-    const timeout = setTimeout(() => { failed = new OfficeError('ENGINE_TIMEOUT', 'OfficeCLI timed out.', 'Try a smaller document or a narrower selection.'); terminateChild(child); }, timeoutMs);
-    const abort = () => { failed = new OfficeError('CANCELLED', 'OfficeCLI call was cancelled.', 'Retry the operation if it is still needed.'); terminateChild(child); };
+    const failAndKill = (err) => {
+      if (failed) return;
+      failed = err;
+      try { child.stdin?.destroy(); } catch {}
+      try { child.stdout?.destroy(); } catch {}
+      try { child.stderr?.destroy(); } catch {}
+      forceKillTimer = terminateChild(child);
+      postKillTimer = setTimeout(() => finish(failed), killGraceMs);
+      postKillTimer.unref?.();
+    };
+    const timeout = setTimeout(() => {
+      failAndKill(new OfficeError('ENGINE_TIMEOUT', 'OfficeCLI timed out.', 'Try a smaller document or a narrower selection.'));
+    }, timeoutMs);
+    timeout.unref?.();
+    const abort = () => {
+      failAndKill(new OfficeError('CANCELLED', 'OfficeCLI call was cancelled.', 'Retry the operation if it is still needed.'));
+    };
     signal?.addEventListener('abort', abort, { once: true });
     child.stdin.on('error', () => undefined);
     child.stdout.on('data', (chunk) => {
+      if (failed) return;
       stdout += chunk.toString();
-      if (Buffer.byteLength(stdout) > maxBytes) { failed = new OfficeError('RESULT_TOO_LARGE', 'OfficeCLI output exceeds the fixed window.', 'Narrow the query or specify a smaller view range.'); terminateChild(child); }
+      if (Buffer.byteLength(stdout) > maxBytes) {
+        failAndKill(new OfficeError('RESULT_TOO_LARGE', 'OfficeCLI output exceeds the fixed window.', 'Narrow the query or specify a smaller view range.'));
+      }
     });
-    child.stderr.on('data', (chunk) => { stderr = (stderr + chunk.toString()).slice(-4096); });
+    child.stderr.on('data', (chunk) => {
+      if (failed) return;
+      stderr = (stderr + chunk.toString()).slice(-4096);
+    });
     child.on('error', (error) => { finish(failed ?? error); });
+    child.on('exit', () => {
+      if (failed) finish(failed);
+    });
     child.on('close', (code) => {
       if (failed) finish(failed);
       else finish(undefined, { code, stdout, stderr });

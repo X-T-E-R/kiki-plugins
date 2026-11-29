@@ -377,12 +377,13 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
         return res;
       }
       if (kind === 'takeover') {
-        const res = await uuService.manageSessions(
+        const res = await uuService.setTakeover(
           {
-            action: 'takeover',
             sessionId: input.sessionId,
             active: Boolean(input.active),
+            holder: input.active ? 'human' : 'agent',
             reason: input.reason || (input.active ? 'Locked from UU Remote workspace panel' : undefined),
+            source: 'panel',
           },
           context,
         );
@@ -468,6 +469,7 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
             overrideHumanTakeover: true,
           },
           context,
+          { fromHumanPanel: true },
         );
       }
       if (kind === 'clipboardSet') {
@@ -480,6 +482,7 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
             overrideHumanTakeover: true,
           },
           context,
+          { fromHumanPanel: true },
         );
       }
       if (kind === 'restore' || kind === 'focus') {
@@ -491,6 +494,7 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
             overrideHumanTakeover: true,
           },
           context,
+          { fromHumanPanel: true },
         );
         nudgeStreams(res.sessionId || input.sessionId, 45);
         return res;
@@ -544,6 +548,7 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
             overrideHumanTakeover: fromHumanPanel,
           },
           context,
+          { fromHumanPanel },
         );
         if (fromHumanPanel && typeof uuService.recordHumanPanelAction === 'function') {
           uuService.recordHumanPanelAction(res.sessionId || input.sessionId, {

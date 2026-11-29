@@ -1,6 +1,7 @@
 // Modified HTTP protocol adaptation: Android callbacks/DTO/runtime and EOF-as-success behavior are not retained.
-import { runtime, check, options, oneOf, range, guarded, decode, events, failed, mimeFor, receiveAudio } from '../../media-runtime/runtime.mjs';
-import { open, mkdir, rename } from 'node:fs/promises';
+import { runtime, check, options, oneOf, range, guarded, decode, events, failed, mimeFor, receiveAudio, MAX_DOWNLOAD_BYTES } from '../../media-runtime/runtime.mjs';
+import { open, mkdir, rename, rm } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 const models = ['stepaudio-3-tts', 'stepaudio-2.5-tts'];
 export function createAdapters(fetchImpl) {
@@ -74,7 +75,8 @@ export function createAdapters(fetchImpl) {
           }
           await mkdir(ctx.stagingDir, { recursive: true });
           const target = path.join(ctx.stagingDir, `speech.${format}`);
-          const file = await open(`${target}.part`, 'w');
+          const temporary = `${target}.part-${randomUUID()}`;
+          const file = await open(temporary, 'wx');
           let terminal = false;
           let size = 0;
           let receptionError;
@@ -83,12 +85,25 @@ export function createAdapters(fetchImpl) {
               for await (const data of events(response, ctx.signal)) {
                 if (data === '[DONE]') break;
                 const event = JSON.parse(data);
-                if (event.type === 'speech.audio.error')
-                  throw Object.assign(new Error(event.message ?? event.error?.message ?? 'StepFun speech error'), {
-                    code: 'speech_error',
+                if (event.type === 'speech.audio.error') {
+                  const errMsg = String(event.message ?? event.error?.message ?? 'StepFun speech error');
+                  const rawCode = String(event.code ?? event.error?.code ?? '').toLowerCase();
+                  const isPolicy = /(?:content_policy|moderation|safety|policy|sensitive|prohibited|harmful)/.test(
+                    `${rawCode} ${errMsg}`.toLowerCase()
+                  );
+                  throw Object.assign(new Error(errMsg), {
+                    code: isPolicy ? 'content_policy' : 'speech_error',
+                    submission: size ? 'accepted' : 'rejected',
                   });
+                }
                 if (event.type === 'speech.audio.delta') {
                   const chunk = decode(event.audio);
+                  if (size + chunk.length > MAX_DOWNLOAD_BYTES.audio) {
+                    throw Object.assign(new Error(`Audio response exceeds the ${MAX_DOWNLOAD_BYTES.audio} bytes limit`), {
+                      code: 'payload_too_large',
+                      submission: 'accepted',
+                    });
+                  }
                   await file.write(chunk);
                   size += chunk.length;
                 } else if (event.type === 'speech.audio.done') {
@@ -102,8 +117,15 @@ export function createAdapters(fetchImpl) {
                 throw Object.assign(new Error('StepFun returned JSON instead of audio'), { code: 'invalid_response' });
               for await (const chunk of response.body) {
                 ctx.signal.throwIfAborted();
-                await file.write(chunk);
-                size += chunk.length;
+                const chunkBuf = Buffer.from(chunk);
+                if (size + chunkBuf.length > MAX_DOWNLOAD_BYTES.audio) {
+                  throw Object.assign(new Error(`Audio response exceeds the ${MAX_DOWNLOAD_BYTES.audio} bytes limit`), {
+                    code: 'payload_too_large',
+                    submission: 'accepted',
+                  });
+                }
+                await file.write(chunkBuf);
+                size += chunkBuf.length;
               }
               terminal = true;
             }
@@ -117,17 +139,21 @@ export function createAdapters(fetchImpl) {
             await file.close();
           }
           const artifacts = [];
-          if (size) {
-            await rename(`${target}.part`, target);
-            artifacts.push({
-              path: target,
-              name: `speech.${format}`,
-              kind: 'audio',
-              mime: mimeFor(format),
-              role: 'original',
-              complete: !receptionError,
-              metadata: { sample_rate_hz: r.sample_rate_hz ?? 24000 },
-            });
+          try {
+            if (size) {
+              await rename(temporary, target);
+              artifacts.push({
+                path: target,
+                name: `speech.${format}`,
+                kind: 'audio',
+                mime: mimeFor(format),
+                role: 'original',
+                complete: !receptionError,
+                metadata: { sample_rate_hz: r.sample_rate_hz ?? 24000 },
+              });
+            }
+          } finally {
+            await rm(temporary, { force: true });
           }
           if (receptionError) return failed(receptionError, 'accepted', artifacts);
           return { state: 'complete', artifacts, effective: { model, format, language: r.language ?? 'en' } };
