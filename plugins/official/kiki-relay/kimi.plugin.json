@@ -1,16 +1,16 @@
 {
   "name": "kiki-relay",
-  "version": "0.1.0",
-  "description": "Reach Kiki spaces without a public IP through self-hosted encrypted relays with end-to-end TLS pinning.",
+  "version": "0.2.0",
+  "description": "Reach Kiki spaces without a public IP through low-overhead self-hosted encrypted relays with embedded STUN, Linux BBR, 1-leg inter-relay transit, and end-to-end TLS pinning.",
   "license": "MIT",
   "icon": "./icon.svg",
   "interface": {
     "displayName": "Encrypted Relay",
-    "shortDescription": "Self-hosted zero-knowledge rendezvous relay for Kiki",
+    "shortDescription": "Self-hosted low-overhead zero-knowledge rendezvous relay for Kiki",
     "localization": {
       "zh-CN": {
         "displayName": "加密中转",
-        "shortDescription": "无公网 IP 端到端证书固定的自建中转服务"
+        "shortDescription": "低开销自建加密中转，支持内嵌 STUN、BBR 与跨洲单跳接力"
       }
     }
   },
@@ -18,22 +18,29 @@
     "engines": { "kiki": "^0.4.0" },
     "entry": "./entry.mjs",
     "activation": "app",
+    "slots": ["E12:server-gui-slots"],
     "permissions": { "fs": "outside", "secrets": true, "uiPanel": true },
     "panels": [
       {
         "schemaVersion": 1,
         "id": "relay",
         "label": "Encrypted Relay",
-        "slot": "sidebar",
-        "path": "./panel.html"
+        "slot": "rail",
+        "path": "./panel.html",
+        "rail": {
+          "defaultPinned": true,
+          "order": 20,
+          "icon": "globe",
+          "openMode": "page"
+        }
       }
     ],
     "commands": [
       {
         "schemaVersion": 1,
         "name": "relay-setup",
-        "description": "Generate self-hosted kiki-relay deployment and reverse-proxy configuration",
-        "prompt": "Use relay_deploy_guide and relay_status to help set up a self-hosted kiki-relay server (Docker, Node.js, and Caddy/Nginx/OpenResty/Cloudflare reverse proxy) and import its kiki-relay:// share link."
+        "description": "Generate self-hosted kiki-relay v2 deployment (Go binary + BBR, Docker, Railway) and reverse-proxy configuration",
+        "prompt": "Use relay_deploy_guide and relay_status to help set up a self-hosted kiki-relay v2 server (Linux Go binary with BBR, Docker with persistent state, Railway, and Caddy/Nginx/OpenResty/Cloudflare reverse proxy) and import its kiki-relay:// share link."
       }
     ],
     "tools": [
@@ -41,7 +48,7 @@
         "schemaVersion": 1,
         "name": "relay_status",
         "disclosure": "deferred",
-        "description": "Read current kiki-relay encrypted rendezvous nodes, Home/Standby latency slots, team subscriptions, and local relay server state without exposing tokens.",
+        "description": "Read current kiki-relay encrypted rendezvous nodes, Home/Standby latency slots, capabilities, routing policy, team subscriptions, and local relay server state without exposing tokens.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -55,13 +62,16 @@
         "schemaVersion": 1,
         "name": "relay_deploy_guide",
         "disclosure": "deferred",
-        "description": "Generate ready-to-run Docker, docker-compose, Node.js, and reverse-proxy (Caddy, Nginx, OpenResty, Cloudflare) configuration snippets for self-hosting kiki-relay.",
+        "description": "Generate ready-to-run Linux Go binary (systemd + BBR), persistent Docker, docker-compose, Railway, Node.js, and reverse-proxy (Caddy, Nginx, OpenResty, Cloudflare) configuration snippets for self-hosting kiki-relay.",
         "parameters": {
           "type": "object",
           "properties": {
             "publicHost": { "type": "string" },
             "basePath": { "type": "string" },
             "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+            "stunPort": { "type": "integer", "minimum": 0, "maximum": 65535 },
+            "nodeId": { "type": "string" },
+            "region": { "type": "string" },
             "proxyTarget": { "type": "string", "enum": ["nginx", "caddy", "openresty", "cloudflare"] }
           },
           "additionalProperties": false

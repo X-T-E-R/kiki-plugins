@@ -99,9 +99,9 @@ html, body {
 }
 
 .sheet {
-  max-width: 760px;
+  max-width: 920px;
   margin: 0 auto;
-  padding: 20px 20px 44px;
+  padding: 24px 24px 52px;
 }
 
 .masthead {
@@ -109,27 +109,59 @@ html, body {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding-bottom: 12px;
+  gap: 12px;
+  padding-bottom: 14px;
   border-bottom: 1px solid var(--line-strong);
+}
+
+.masthead-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
 }
 
 h1 {
   margin: 0;
-  font: 400 20px/1.28 var(--display);
+  font: 400 22px/1.25 var(--display);
+  letter-spacing: -0.01em;
 }
 
-.lead {
-  margin: 10px 0 18px;
+.status-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  font: 400 11.5px/1.5 var(--mono);
   color: var(--ink-soft);
-  font-size: 12.5px;
-  max-width: 60ch;
 }
 
 .bar {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 7px;
   align-items: center;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.add-form {
+  display: flex;
+  flex: 1 1 360px;
+  gap: 7px;
+  align-items: center;
+  min-width: 0;
 }
 
 input[type="text"], input[type="number"] {
@@ -156,6 +188,7 @@ button {
   color: var(--ink);
   font: 400 12px/1.3 var(--sans);
   cursor: pointer;
+  white-space: nowrap;
 }
 
 button:hover:not(:disabled) {
@@ -167,53 +200,76 @@ button:disabled {
   cursor: not-allowed;
 }
 
-button[aria-pressed="true"] {
+button.quiet {
+  border-color: var(--line);
+  color: var(--ink-soft);
+}
+
+button.quiet:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
+button[aria-pressed="true"],
+button[aria-checked="true"] {
   background: var(--accent-soft);
   border-color: var(--accent);
   color: var(--accent-deep);
 }
 
-.box {
-  margin-top: 16px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--paper);
-  divide-y: 1px solid var(--line);
+.escape-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 11px;
 }
 
-.row {
+.switch-track {
+  position: relative;
+  display: inline-block;
+  width: 26px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--line-strong);
+  transition: background 140ms ease;
+}
+
+.switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--paper);
+  transition: transform 140ms ease;
+}
+
+.escape-toggle[aria-checked="true"] .switch-track {
+  background: var(--accent);
+}
+
+.escape-toggle[aria-checked="true"] .switch-thumb {
+  transform: translateX(12px);
+}
+
+.fallback-banner {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 12px;
-  border-top: 1px solid var(--line);
-}
-
-.row:first-child {
-  border-top: none;
-}
-
-.dot {
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--ink-faint);
-}
-
-.dot[data-online="true"] { background: var(--ok); }
-.dot[data-slot="error"] { background: var(--danger); }
-
-.meta {
-  font: 400 11.5px/1.4 var(--mono);
-  color: var(--ink-faint);
-  word-break: break-all;
+  margin-top: 14px;
+  padding: 9px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--warn);
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: 12.5px;
 }
 
 .notice {
-  margin-top: 10px;
+  margin: 12px 0 0;
   font-size: 12px;
   color: var(--ink-soft);
 }
@@ -221,69 +277,358 @@ button[aria-pressed="true"] {
 .notice[data-tone="error"] { color: var(--danger); }
 .notice[data-tone="ok"] { color: var(--ok); }
 
-details {
-  margin-top: 18px;
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 22px;
+  margin-bottom: 8px;
+}
+
+.section-title {
+  font: 700 11.5px/1.3 var(--sans);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+
+.section-meta {
+  font: 400 11px/1.3 var(--mono);
+  color: var(--ink-faint);
+}
+
+.box {
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  padding: 10px 12px;
+  background: var(--paper);
+  overflow: hidden;
+}
+
+.ap-head,
+.ap-row {
+  display: grid;
+  grid-template-columns: minmax(190px, 1.45fr) minmax(140px, 1fr) 96px 80px 176px;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 10px 14px;
+}
+
+.ap-head > :last-child {
+  text-align: right;
+}
+
+.ap-row > :last-child {
+  justify-content: flex-end;
+}
+
+.ap-head {
+  border-bottom: 1px solid var(--line);
+  background: var(--wash);
+  font: 400 11px/1.3 var(--sans);
+  color: var(--ink-faint);
+}
+
+.ap-row {
+  border-top: 1px solid var(--line);
+}
+
+.ap-row:first-child {
+  border-top: none;
+}
+
+.ap-row[data-locked="true"] {
+  background: var(--accent-soft);
+}
+
+.ap-row[data-locked="true"][data-slot="error"],
+.ap-row[data-locked="true"][data-slot="offline"] {
+  background: var(--warn-bg);
+}
+
+.node-cell {
+  min-width: 0;
+}
+
+.node-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  font: 700 13px/1.35 var(--sans);
+  color: var(--ink);
+}
+
+.node-url {
+  margin-top: 2px;
+  font: 400 11px/1.35 var(--mono);
+  color: var(--ink-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.node-err {
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--danger);
+  word-break: break-word;
+}
+
+.region-tag {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--wash);
+  font: 400 10.5px/1.3 var(--mono);
+  color: var(--ink-soft);
+}
+
+.cap-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.cap-chip {
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--wash);
+  font: 400 10.5px/1.4 var(--mono);
+  color: var(--ink-soft);
+}
+
+.cap-chip[data-accent="true"] {
+  border-color: var(--accent);
+  color: var(--accent-deep);
+  background: var(--accent-soft);
+}
+
+.rtt-cell {
+  font: 400 12px/1.35 var(--mono);
+  color: var(--ink);
+}
+
+.rtt-age {
+  margin-top: 2px;
+  font: 400 10.5px/1.3 var(--mono);
+  color: var(--ink-faint);
+}
+
+.slot-pill {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  font: 400 11px/1.35 var(--sans);
+  color: var(--ink-soft);
+}
+
+.slot-pill[data-slot="home"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-deep);
+  font-weight: 700;
+}
+
+.slot-pill[data-slot="error"] {
+  border-color: var(--danger);
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.slot-pill[data-slot="connecting"] {
+  border-color: var(--warn);
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--ink-faint);
+}
+
+.dot[data-tone="ok"] { background: var(--ok); }
+.dot[data-tone="warn"] { background: var(--warn); }
+.dot[data-tone="error"] { background: var(--danger); }
+.dot[data-tone="active"] { background: var(--accent); }
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+}
+
+.row:first-child {
+  border-top: none;
+}
+
+.meta {
+  font: 400 11.5px/1.4 var(--mono);
+  color: var(--ink-faint);
+  word-break: break-all;
+}
+
+.empty-box {
+  padding: 22px 16px;
+  text-align: center;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+}
+
+details {
+  margin-top: 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 12px 14px;
   background: var(--paper);
 }
 
 summary {
   cursor: pointer;
-  color: var(--ink-soft);
-  font-size: 12.5px;
+  color: var(--ink);
+  font: 700 12.5px/1.4 var(--sans);
+  user-select: none;
 }
 
-pre {
-  margin: 8px 0 0;
-  padding: 9px 10px;
-  border-radius: var(--radius);
-  background: var(--wash);
-  font: 400 11.5px/1.5 var(--mono);
-  color: var(--ink-soft);
-  overflow-x: auto;
+.deploy-grid {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr 84px 72px 104px;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.field-label {
+  font-size: 11px;
+  color: var(--ink-faint);
 }
 
 .pills {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 10px;
+  margin-top: 12px;
 }
 
-.grid-two {
-  display: grid;
-  grid-template-columns: 1fr 110px;
+.sub-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+pre {
+  margin: 10px 0 0;
+  padding: 11px 12px;
+  max-height: 280px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--wash);
+  font: 400 11.5px/1.55 var(--mono);
+  color: var(--ink-soft);
+  overflow: auto;
+  white-space: pre;
+}
+
+.code-actions {
+  display: flex;
+  justify-content: flex-end;
   gap: 8px;
-  margin-top: 10px;
+  margin-top: 8px;
+}
+
+@media (max-width: 720px) {
+  .sheet { padding: 16px 14px 40px; }
+  .ap-head { display: none; }
+  .ap-row {
+    grid-template-columns: 1fr auto;
+    gap: 8px 10px;
+  }
+  .deploy-grid {
+    grid-template-columns: 1fr 1fr;
+  }
 }
 </style>
 </head>
 <body>
 <main class="sheet">
   <header class="masthead">
-    <h1 id="title">加密中转</h1>
+    <div class="masthead-left">
+      <h1 id="title">加密中转</h1>
+      <span class="status-summary" id="summaryBadge">
+        <span class="dot" id="summaryDot"></span>
+        <span id="summaryText">等待同步</span>
+      </span>
+    </div>
     <div class="bar">
-      <button type="button" id="refreshBtn">测速刷新</button>
-      <button type="button" id="langBtn">EN</button>
+      <button type="button" id="autoSelectBtn" hidden>自动选路</button>
+      <button type="button" id="refreshBtn">重测速</button>
+      <button type="button" id="langBtn" class="quiet">EN</button>
     </div>
   </header>
 
-  <p class="lead" id="lead">无公网 IP 时通过自建加密中转连接这台 Kiki，内层全程端到端证书固定。</p>
+  <div class="toolbar">
+    <form id="addForm" class="add-form">
+      <input type="text" id="quickInput" spellcheck="false" placeholder="kiki-relay://relay.example.com · https://team.example.com/relays.json">
+      <button type="submit" id="addBtn">添加</button>
+    </form>
+    <button type="button" id="tcpOnlyBtn" class="escape-toggle" role="switch" aria-checked="false">
+      <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+      <span id="tcpOnlyLabel">仅走 TCP/WSS</span>
+    </button>
+  </div>
 
-  <form id="addForm" class="bar">
-    <input type="text" id="quickInput" spellcheck="false" placeholder="kiki-relay://relay.example.com · https://team.example.com/relays.json">
-    <button type="submit" id="addBtn">添加</button>
-  </form>
+  <div class="fallback-banner" id="fallbackBanner" role="status" hidden>
+    <span id="fallbackText"></span>
+    <button type="button" id="clearLockBtn" class="quiet">恢复自动</button>
+  </div>
 
   <p class="notice" id="feedback" hidden></p>
 
-  <div class="box" id="nodesBox" hidden></div>
-  <p class="notice" id="emptyHint">尚未配置中转节点。</p>
+  <div class="section-head">
+    <span class="section-title" id="apSectionTitle">接入节点</span>
+    <span class="section-meta" id="revisionMeta"></span>
+  </div>
 
-  <div class="box" id="subsBox" hidden></div>
+  <div class="box" id="apBox">
+    <div class="ap-head" id="apHead">
+      <span id="colNode">节点 / 区域</span>
+      <span id="colCaps">通道能力</span>
+      <span id="colRtt">延迟 / 测速龄</span>
+      <span id="colSlot">槽位</span>
+      <span id="colActions">选路 / 操作</span>
+    </div>
+    <div id="nodesList"></div>
+    <div class="empty-box" id="emptyHint">尚未配置中转节点。粘贴 kiki-relay:// 分享串或 relays.json 订阅链接即可启用。</div>
+  </div>
 
+  <div id="subsSection" hidden>
+    <div class="section-head">
+      <span class="section-title" id="subsSectionTitle">订阅源</span>
+    </div>
+    <div class="box" id="subsBox"></div>
+  </div>
+
+  <div class="section-head">
+    <span class="section-title" id="localSectionTitle">本机服务端</span>
+  </div>
   <div class="box" id="localServerBox">
     <div class="row">
       <div>
@@ -298,21 +643,49 @@ pre {
   </div>
 
   <details id="deployDetails">
-    <summary id="deploySummary">自建部署与反代配置生成</summary>
-    <div class="grid-two">
-      <input type="text" id="deployHost" value="relay.example.com" spellcheck="false" aria-label="Public host">
-      <input type="number" id="deployPort" value="9440" min="1" max="65535" aria-label="Port">
+    <summary id="deploySummary">VPS 一键自建与反代配置生成</summary>
+    <div class="deploy-grid">
+      <label class="field-group">
+        <span class="field-label" id="lblHost">公网域名</span>
+        <input type="text" id="deployHost" value="relay.example.com" spellcheck="false">
+      </label>
+      <label class="field-group">
+        <span class="field-label" id="lblBasePath">子路径</span>
+        <input type="text" id="deployBasePath" value="/kiki-relay" spellcheck="false">
+      </label>
+      <label class="field-group">
+        <span class="field-label" id="lblPort">端口</span>
+        <input type="number" id="deployPort" value="9440" min="1" max="65535">
+      </label>
+      <label class="field-group">
+        <span class="field-label" id="lblRegion">区域</span>
+        <input type="text" id="deployRegion" value="SG" spellcheck="false">
+      </label>
+      <label class="field-group">
+        <span class="field-label" id="lblNodeId">节点 ID</span>
+        <input type="text" id="deployNodeId" value="sg-1" spellcheck="false">
+      </label>
     </div>
-    <div class="pills" id="proxyPills">
+    <div class="pills" id="deployModePills" role="tablist">
+      <button type="button" role="tab" data-mode="systemd" aria-pressed="true" id="tabSystemd">Linux 二进制 + BBR</button>
+      <button type="button" role="tab" data-mode="docker" aria-pressed="false" id="tabDocker">Docker 持久化</button>
+      <button type="button" role="tab" data-mode="railway" aria-pressed="false" id="tabRailway">Railway EU/US/SG</button>
+      <button type="button" role="tab" data-mode="proxy" aria-pressed="false" id="tabProxy">Caddy · Nginx · Cloudflare</button>
+    </div>
+    <div class="sub-pills" id="proxyPills" hidden>
       <button type="button" data-proxy="caddy" aria-pressed="true">Caddy</button>
       <button type="button" data-proxy="nginx" aria-pressed="false">Nginx</button>
       <button type="button" data-proxy="openresty" aria-pressed="false">OpenResty</button>
       <button type="button" data-proxy="cloudflare" aria-pressed="false">Cloudflare</button>
     </div>
-    <pre id="dockerCode"></pre>
-    <div class="bar" style="margin-top:6px"><button type="button" id="copyDockerBtn">复制 Docker 命令</button></div>
-    <pre id="proxyCode"></pre>
-    <div class="bar" style="margin-top:6px"><button type="button" id="copyProxyBtn">复制反代配置</button></div>
+    <div class="sub-pills" id="dockerPills" hidden>
+      <button type="button" data-docker="run" aria-pressed="true">docker run</button>
+      <button type="button" data-docker="compose" aria-pressed="false">docker-compose.yml</button>
+    </div>
+    <pre id="deployCode"></pre>
+    <div class="code-actions">
+      <button type="button" id="copyDeployBtn">复制配置</button>
+    </div>
   </details>
 </main>
 
@@ -798,46 +1171,116 @@ const I18N = {
   zh: {
     title: '加密中转',
     langBtn: 'EN',
-    refresh: '测速刷新',
-    lead: '无公网 IP 时通过自建加密中转连接这台 Kiki，内层全程端到端证书固定。',
+    refresh: '重测速',
+    autoSelect: '自动选路',
+    clearLock: '恢复自动',
     add: '添加',
+    tcpOnly: '仅走 TCP/WSS',
+    apSection: '接入节点',
+    colNode: '节点 / 区域',
+    colCaps: '通道能力',
+    colRtt: '延迟 / 测速龄',
+    colSlot: '槽位',
+    colActions: '选路 / 操作',
     empty: '尚未配置中转节点。粘贴 kiki-relay:// 分享串或 relays.json 订阅链接即可启用。',
-    home: '主节点',
-    standby: '热备',
-    backup: '仅备份',
-    auto: '自动',
-    remove: '移除',
+    subsSection: '订阅源',
+    localSection: '本机服务端',
     localTitle: '本机中转服务端',
     stopped: '已停止',
     start: '启动',
     stop: '停止',
     copyShare: '复制分享串',
     copied: '已复制',
-    deploySummary: '自建部署与反代配置生成',
-    copyDocker: '复制 Docker 命令',
-    copyProxy: '复制反代配置',
+    home: 'Home',
+    standby: 'Standby',
+    backup: '仅备份',
+    connecting: '连接中',
+    offline: '离线',
+    error: '异常',
+    disabled: '已停用',
+    auto: '自动',
+    lock: '锁定',
+    locked: '已锁定',
+    reconnect: '重连',
+    refreshSub: '刷新',
+    remove: '移除',
+    transitTag: '接力',
+    justNow: '刚刚',
+    secAgo: 's 前',
+    minAgo: 'm 前',
+    syncing: '等待同步',
+    unconfigured: '未配置',
+    offlineSummary: '中转离线',
+    connectingSummary: '连接中',
+    deploySummary: 'VPS 一键自建与反代配置生成',
+    lblHost: '公网域名',
+    lblBasePath: '子路径',
+    lblPort: '端口',
+    lblRegion: '区域',
+    lblNodeId: '节点 ID',
+    tabSystemd: 'Linux 二进制 + BBR',
+    tabDocker: 'Docker 持久化',
+    tabRailway: 'Railway EU/US/SG',
+    tabProxy: 'Caddy · Nginx · Cloudflare',
+    copyDeploy: '复制配置',
+    fallbackFmt: (locked, active) => `已锁定 ${locked} · 暂回退 ${active}`,
   },
   en: {
     title: 'Encrypted Relay',
     langBtn: '中文',
-    refresh: 'Probe latency',
-    lead: 'Reach this Kiki without a public IP through self-hosted encrypted relays with end-to-end TLS pinning.',
+    refresh: 'Re-measure',
+    autoSelect: 'Auto select',
+    clearLock: 'Use auto',
     add: 'Add',
-    empty: 'No relay nodes configured. Paste a kiki-relay:// share link or relays.json URL above.',
-    home: 'Home',
-    standby: 'Standby',
-    backup: 'Backup only',
-    auto: 'Auto',
-    remove: 'Remove',
+    tcpOnly: 'TCP/WSS only',
+    apSection: 'Access Points',
+    colNode: 'Node / Region',
+    colCaps: 'Capabilities',
+    colRtt: 'RTT / Age',
+    colSlot: 'Slot',
+    colActions: 'Route / Actions',
+    empty: 'No relay nodes configured. Paste a kiki-relay:// share URI or relays.json subscription above.',
+    subsSection: 'Subscriptions',
+    localSection: 'Embedded Server',
     localTitle: 'Embedded relay server',
     stopped: 'Stopped',
     start: 'Start',
     stop: 'Stop',
     copyShare: 'Copy share URI',
     copied: 'Copied',
-    deploySummary: 'Self-host & reverse-proxy generator',
-    copyDocker: 'Copy Docker command',
-    copyProxy: 'Copy proxy config',
+    home: 'Home',
+    standby: 'Standby',
+    backup: 'Backup',
+    connecting: 'Connecting',
+    offline: 'Offline',
+    error: 'Error',
+    disabled: 'Disabled',
+    auto: 'Auto',
+    lock: 'Lock',
+    locked: 'Locked',
+    reconnect: 'Reconnect',
+    refreshSub: 'Refresh',
+    remove: 'Remove',
+    transitTag: 'Transit',
+    justNow: 'just now',
+    secAgo: 's ago',
+    minAgo: 'm ago',
+    syncing: 'Syncing',
+    unconfigured: 'No nodes',
+    offlineSummary: 'Offline',
+    connectingSummary: 'Connecting',
+    deploySummary: 'Fresh-VPS & reverse-proxy recipes',
+    lblHost: 'Public host',
+    lblBasePath: 'Base path',
+    lblPort: 'Port',
+    lblRegion: 'Region',
+    lblNodeId: 'Node ID',
+    tabSystemd: 'Linux Binary + BBR',
+    tabDocker: 'Persistent Docker',
+    tabRailway: 'Railway EU/US/SG',
+    tabProxy: 'Caddy · Nginx · Cloudflare',
+    copyDeploy: 'Copy snippet',
+    fallbackFmt: (locked, active) => `Locked to ${locked} · falling back to ${active}`,
   },
 };
 
@@ -845,7 +1288,11 @@ let lang = safeStorage.get('relay.lang') || 'zh';
 let t = I18N[lang] || I18N.zh;
 let currentStatus = null;
 let currentGuide = null;
+let deployMode = 'systemd';
 let selectedProxy = 'caddy';
+let selectedDockerVariant = 'run';
+let pollTimer = null;
+let busy = false;
 
 const $ = (id) => document.getElementById(id);
 
@@ -861,67 +1308,293 @@ function setNotice(text, tone = '') {
   el.textContent = text;
 }
 
+function formatAge(ageMs) {
+  if (typeof ageMs !== 'number' || !Number.isFinite(ageMs) || ageMs < 0) return '—';
+  const sec = Math.floor(ageMs / 1000);
+  if (sec < 3) return t.justNow;
+  if (sec < 60) return `${sec}${t.secAgo}`;
+  const min = Math.floor(sec / 60);
+  return `${min}${t.minAgo}`;
+}
+
 function applyStrings() {
   t = I18N[lang] || I18N.zh;
   $('title').textContent = t.title;
   $('langBtn').textContent = t.langBtn;
   $('refreshBtn').textContent = t.refresh;
-  $('lead').textContent = t.lead;
+  $('autoSelectBtn').textContent = t.autoSelect;
+  $('clearLockBtn').textContent = t.clearLock;
   $('addBtn').textContent = t.add;
+  $('tcpOnlyLabel').textContent = t.tcpOnly;
+  $('apSectionTitle').textContent = t.apSection;
+  $('colNode').textContent = t.colNode;
+  $('colCaps').textContent = t.colCaps;
+  $('colRtt').textContent = t.colRtt;
+  $('colSlot').textContent = t.colSlot;
+  $('colActions').textContent = t.colActions;
   $('emptyHint').textContent = t.empty;
+  $('subsSectionTitle').textContent = t.subsSection;
+  $('localSectionTitle').textContent = t.localSection;
   $('localServerTitle').textContent = t.localTitle;
   $('copyShareBtn').textContent = t.copyShare;
   $('deploySummary').textContent = t.deploySummary;
-  $('copyDockerBtn').textContent = t.copyDocker;
-  $('copyProxyBtn').textContent = t.copyProxy;
+  $('lblHost').textContent = t.lblHost;
+  $('lblBasePath').textContent = t.lblBasePath;
+  $('lblPort').textContent = t.lblPort;
+  $('lblRegion').textContent = t.lblRegion;
+  $('lblNodeId').textContent = t.lblNodeId;
+  $('tabSystemd').textContent = t.tabSystemd;
+  $('tabDocker').textContent = t.tabDocker;
+  $('tabRailway').textContent = t.tabRailway;
+  $('tabProxy').textContent = t.tabProxy;
+  $('copyDeployBtn').textContent = t.copyDeploy;
+}
+
+function slotLabel(node) {
+  if (!node.enabled || node.slot === 'disabled') return t.disabled;
+  if (node.slot === 'home') return t.home;
+  if (node.slot === 'standby') return t.standby;
+  if (node.slot === 'connecting') return t.connecting;
+  if (node.slot === 'error') return t.error;
+  if (node.slot === 'offline') return t.offline;
+  if (node.role === 'backup-only') return t.backup;
+  return t.auto;
+}
+
+function nodeDotTone(node) {
+  if (node.connected) {
+    return typeof node.rttMs === 'number' && node.rttMs >= 1000 ? 'warn' : 'ok';
+  }
+  if (node.slot === 'connecting') return 'active';
+  if (node.slot === 'error') return 'error';
+  return '';
+}
+
+function renderCapabilities(node) {
+  const wrap = document.createElement('div');
+  wrap.className = 'cap-list';
+  const caps = node.capabilities || null;
+  if (!caps) {
+    const empty = document.createElement('span');
+    empty.className = 'meta';
+    empty.textContent = '—';
+    wrap.append(empty);
+    return wrap;
+  }
+
+  const carriers = Array.isArray(caps.carriers) && caps.carriers.length > 0 ? caps.carriers : ['wss'];
+  for (const c of carriers) {
+    const chip = document.createElement('span');
+    chip.className = 'cap-chip';
+    chip.textContent = String(c).toUpperCase();
+    wrap.append(chip);
+  }
+  if (typeof caps.stunPort === 'number' && caps.stunPort > 0) {
+    const chip = document.createElement('span');
+    chip.className = 'cap-chip';
+    chip.textContent = 'STUN';
+    wrap.append(chip);
+  }
+  if (caps.bbr === 'active') {
+    const chip = document.createElement('span');
+    chip.className = 'cap-chip';
+    chip.dataset.accent = 'true';
+    chip.textContent = 'BBR';
+    wrap.append(chip);
+  }
+  if (Array.isArray(caps.transitPeers) && caps.transitPeers.length > 0) {
+    const chip = document.createElement('span');
+    chip.className = 'cap-chip';
+    chip.textContent = `${t.transitTag} ${caps.transitPeers.length}`;
+    wrap.append(chip);
+  }
+  return wrap;
+}
+
+function renderSummary(status) {
+  const dot = $('summaryDot');
+  const txt = $('summaryText');
+  const nodes = Array.isArray(status?.nodes) ? status.nodes : [];
+  const enabled = nodes.filter((n) => n && n.enabled !== false);
+  if (enabled.length === 0) {
+    dot.dataset.tone = status?.localServer?.state === 'running' ? 'active' : '';
+    txt.textContent = t.unconfigured;
+    return;
+  }
+  const home = enabled.find((n) => status.homeNodeId && n.id === status.homeNodeId)
+    || enabled.find((n) => n.slot === 'home');
+  const preferredId = status?.policy?.preferredNodeId || null;
+  const fallback = Boolean(status?.preferredFallbackReason) || Boolean(preferredId && home && home.id !== preferredId);
+
+  if (home && home.connected) {
+    const rttText = typeof home.rttMs === 'number' ? ` · ${Math.round(home.rttMs)} ms` : '';
+    const degraded = fallback || (typeof home.rttMs === 'number' && home.rttMs >= 1000);
+    dot.dataset.tone = degraded ? 'warn' : 'ok';
+    txt.textContent = `${home.label || home.id}${rttText}`;
+    return;
+  }
+  const anyConnected = enabled.find((n) => n.connected);
+  if (anyConnected) {
+    const rttText = typeof anyConnected.rttMs === 'number' ? ` · ${Math.round(anyConnected.rttMs)} ms` : '';
+    dot.dataset.tone = 'warn';
+    txt.textContent = `${anyConnected.label || anyConnected.id}${rttText}`;
+    return;
+  }
+  if (enabled.some((n) => n.slot === 'connecting')) {
+    dot.dataset.tone = 'active';
+    txt.textContent = t.connectingSummary;
+    return;
+  }
+  dot.dataset.tone = 'error';
+  txt.textContent = t.offlineSummary;
 }
 
 function renderStatus(status) {
+  if (!status || typeof status !== 'object') return;
   currentStatus = status;
-  if (!status) return;
+
+  renderSummary(status);
+
+  const policy = status.policy || {};
+  const preferredId = policy.preferredNodeId || null;
+  const tcpOnly = Boolean(policy.relayTcpWssOnly);
+  $('tcpOnlyBtn').setAttribute('aria-checked', tcpOnly ? 'true' : 'false');
+  $('autoSelectBtn').hidden = !preferredId;
+
   const nodes = Array.isArray(status.nodes) ? status.nodes : [];
   const subs = Array.isArray(status.subscriptions) ? status.subscriptions : [];
-  $('emptyHint').hidden = nodes.length > 0 || subs.length > 0;
+  const homeNode = nodes.find((n) => status.homeNodeId && n.id === status.homeNodeId)
+    || nodes.find((n) => n.slot === 'home')
+    || null;
+  const lockedNode = preferredId ? nodes.find((n) => n.id === preferredId) : null;
 
-  const nodesBox = $('nodesBox');
-  nodesBox.replaceChildren();
-  nodesBox.hidden = nodes.length === 0;
+  const fallbackReason = typeof status.preferredFallbackReason === 'string' && status.preferredFallbackReason.trim()
+    ? status.preferredFallbackReason.trim()
+    : (preferredId && homeNode && homeNode.id !== preferredId
+      ? t.fallbackFmt(lockedNode?.label || preferredId, homeNode.label || homeNode.id)
+      : '');
+  $('fallbackBanner').hidden = !fallbackReason;
+  $('fallbackText').textContent = fallbackReason;
+
+  $('revisionMeta').textContent = typeof status.revision === 'number' ? `rev ${status.revision}` : '';
+  $('emptyHint').hidden = nodes.length > 0;
+  $('apHead').hidden = nodes.length === 0;
+
+  const nodesList = $('nodesList');
+  nodesList.replaceChildren();
+
   for (const node of nodes) {
     const row = document.createElement('div');
-    row.className = 'row';
-    const left = document.createElement('div');
+    row.className = 'ap-row';
+    const isLocked = Boolean(preferredId && preferredId === node.id);
+    row.dataset.locked = isLocked ? 'true' : 'false';
+    row.dataset.slot = node.slot || '';
+    row.dataset.nodeId = node.id;
+
+    // 1. Node / Region
+    const nodeCell = document.createElement('div');
+    nodeCell.className = 'node-cell';
     const titleLine = document.createElement('div');
+    titleLine.className = 'node-title';
     const dot = document.createElement('span');
     dot.className = 'dot';
-    dot.dataset.online = String(Boolean(node.connected));
-    dot.dataset.slot = node.slot || '';
-    const slotText = node.slot === 'home' ? t.home : node.slot === 'standby' ? t.standby : (node.role === 'backup-only' ? t.backup : t.auto);
-    const rttText = typeof node.rttMs === 'number' ? ` · ${node.rttMs} ms` : '';
-    titleLine.append(dot, document.createTextNode(` ${node.label}${rttText} · ${slotText}`));
-    const meta = document.createElement('div');
-    meta.className = 'meta';
-    meta.textContent = node.url + (node.lastError ? ` (${node.lastError})` : '');
-    left.append(titleLine, meta);
+    dot.dataset.tone = nodeDotTone(node);
+    const nameEl = document.createElement('span');
+    nameEl.textContent = node.label || node.id;
+    titleLine.append(dot, nameEl);
+    const region = node.region || node.capabilities?.region;
+    if (region) {
+      const reg = document.createElement('span');
+      reg.className = 'region-tag';
+      reg.textContent = String(region).toUpperCase();
+      titleLine.append(reg);
+    }
+    nodeCell.append(titleLine);
 
+    const urlLine = document.createElement('div');
+    urlLine.className = 'node-url';
+    urlLine.textContent = node.url;
+    nodeCell.append(urlLine);
+
+    if (node.lastError) {
+      const errLine = document.createElement('div');
+      errLine.className = 'node-err';
+      errLine.textContent = node.lastError;
+      nodeCell.append(errLine);
+    }
+
+    // 2. Capabilities
+    const capCell = renderCapabilities(node);
+
+    // 3. RTT & Probe Age
+    const rttCell = document.createElement('div');
+    const rttVal = document.createElement('div');
+    rttVal.className = 'rtt-cell';
+    rttVal.textContent = typeof node.rttMs === 'number' ? `${Math.round(node.rttMs)} ms` : '—';
+    const rttAge = document.createElement('div');
+    rttAge.className = 'rtt-age';
+    rttAge.textContent = formatAge(node.probeAgeMs);
+    rttCell.append(rttVal, rttAge);
+
+    // 4. Slot
+    const slotCell = document.createElement('div');
+    const slotPill = document.createElement('span');
+    slotPill.className = 'slot-pill';
+    slotPill.dataset.slot = node.slot || '';
+    slotPill.textContent = slotLabel(node);
+    slotCell.append(slotPill);
+
+    // 5. Route / Actions
     const actions = document.createElement('div');
     actions.className = 'bar';
+
+    const lockBtn = document.createElement('button');
+    lockBtn.type = 'button';
+    lockBtn.textContent = isLocked ? t.locked : t.lock;
+    lockBtn.setAttribute('aria-pressed', isLocked ? 'true' : 'false');
+    lockBtn.disabled = busy || node.enabled === false;
+    lockBtn.onclick = async () => {
+      await runAction(async () => {
+        const nextPreferred = isLocked ? null : node.id;
+        renderStatus(await bridge.call('setPolicy', { preferredNodeId: nextPreferred }));
+      });
+    };
+    actions.append(lockBtn);
+
+    const reconnectBtn = document.createElement('button');
+    reconnectBtn.type = 'button';
+    reconnectBtn.className = 'quiet';
+    reconnectBtn.textContent = t.reconnect;
+    reconnectBtn.disabled = busy || node.enabled === false;
+    reconnectBtn.onclick = async () => {
+      await runAction(async () => {
+        renderStatus(await bridge.call('reconnectNode', { id: node.id }));
+      });
+    };
+    actions.append(reconnectBtn);
+
     if (!node.subscriptionId) {
       const rmBtn = document.createElement('button');
       rmBtn.type = 'button';
+      rmBtn.className = 'quiet';
       rmBtn.textContent = t.remove;
+      rmBtn.disabled = busy;
       rmBtn.onclick = async () => {
-        try { renderStatus(await bridge.call('removeNode', { id: node.id })); }
-        catch (err) { setNotice(err?.message || 'Error', 'error'); }
+        await runAction(async () => {
+          renderStatus(await bridge.call('removeNode', { id: node.id }));
+        });
       };
       actions.append(rmBtn);
     }
-    row.append(left, actions);
-    nodesBox.append(row);
+
+    row.append(nodeCell, capCell, rttCell, slotCell, actions);
+    nodesList.append(row);
   }
 
+  // Subscriptions
+  $('subsSection').hidden = subs.length === 0;
   const subsBox = $('subsBox');
   subsBox.replaceChildren();
-  subsBox.hidden = subs.length === 0;
   for (const sub of subs) {
     const row = document.createElement('div');
     row.className = 'row';
@@ -933,18 +1606,31 @@ function renderStatus(status) {
     left.append(meta);
     const actions = document.createElement('div');
     actions.className = 'bar';
+
+    const refBtn = document.createElement('button');
+    refBtn.type = 'button';
+    refBtn.className = 'quiet';
+    refBtn.textContent = t.refreshSub;
+    refBtn.onclick = async () => {
+      await runAction(async () => {
+        renderStatus(await bridge.call('refreshSubscription', { id: sub.id }));
+      });
+    };
     const rmBtn = document.createElement('button');
     rmBtn.type = 'button';
+    rmBtn.className = 'quiet';
     rmBtn.textContent = t.remove;
     rmBtn.onclick = async () => {
-      try { renderStatus(await bridge.call('removeSubscription', { id: sub.id })); }
-      catch (err) { setNotice(err?.message || 'Error', 'error'); }
+      await runAction(async () => {
+        renderStatus(await bridge.call('removeSubscription', { id: sub.id }));
+      });
     };
-    actions.append(rmBtn);
+    actions.append(refBtn, rmBtn);
     row.append(left, actions);
     subsBox.append(row);
   }
 
+  // Local Server
   const ls = status.localServer || { state: 'stopped' };
   const running = ls.state === 'running';
   $('localServerMeta').textContent = running ? (ls.shareUri || `127.0.0.1:${ls.port}`) : (ls.error || t.stopped);
@@ -952,31 +1638,97 @@ function renderStatus(status) {
   $('copyShareBtn').hidden = !running || !ls.shareUri;
 }
 
+function currentDeploySnippet() {
+  if (!currentGuide) return '';
+  if (deployMode === 'systemd') return currentGuide.systemdCommand || '';
+  if (deployMode === 'docker') {
+    return selectedDockerVariant === 'compose'
+      ? (currentGuide.dockerComposeYaml || '')
+      : (currentGuide.dockerCommand || '');
+  }
+  if (deployMode === 'railway') return currentGuide.railwayGuide || '';
+  return currentGuide.proxySnippet || '';
+}
+
+function renderDeployCode() {
+  $('proxyPills').hidden = deployMode !== 'proxy';
+  $('dockerPills').hidden = deployMode !== 'docker';
+  $('deployCode').textContent = currentDeploySnippet();
+}
+
 async function refreshGuide() {
-  if (!bridge.isReady()) return;
+  if (bridge.isStandalone()) return;
   try {
     currentGuide = await bridge.call('deployGuide', {
       publicHost: $('deployHost').value.trim() || 'relay.example.com',
+      basePath: $('deployBasePath').value.trim(),
       port: Number($('deployPort').value) || 9440,
+      region: $('deployRegion').value.trim() || 'SG',
+      nodeId: $('deployNodeId').value.trim() || 'sg-1',
       proxyTarget: selectedProxy,
     });
-    $('dockerCode').textContent = currentGuide.dockerCommand;
-    $('proxyCode').textContent = currentGuide.proxySnippet;
+    renderDeployCode();
   } catch {}
+}
+
+async function runAction(fn) {
+  if (busy) return;
+  busy = true;
+  if (currentStatus) renderStatus(currentStatus);
+  setNotice('');
+  try {
+    await fn();
+  } catch (err) {
+    setNotice(err?.message || 'Error', 'error');
+  } finally {
+    busy = false;
+    if (currentStatus) renderStatus(currentStatus);
+  }
+}
+
+function schedulePoll() {
+  if (pollTimer !== null) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+  if (!bridge.isVisible() || bridge.isStandalone()) return;
+  pollTimer = setTimeout(async () => {
+    pollTimer = null;
+    if (!bridge.isVisible() || busy) {
+      schedulePoll();
+      return;
+    }
+    try {
+      const next = await bridge.call('status', {}, { timeoutMs: 5000 });
+      renderStatus(next);
+    } catch {
+      // Preserve last authoritative status on transient poll failure.
+    }
+    schedulePoll();
+  }, 2000);
 }
 
 const bridge = createPanelClient({
   defaultTimeoutMs: 20000,
   autoApplyPresentation: false,
+  testBridge: '__KIKI_RELAY_TEST_BRIDGE__',
   onPresentation: (pres) => {
     applyPresentation(pres, {
       onLocale: (locale) => {
         if (!safeStorage.get('relay.lang')) {
           lang = String(locale).toLowerCase().startsWith('zh') ? 'zh' : 'en';
           applyStrings();
+          renderStatus(currentStatus);
         }
       },
     });
+  },
+  onVisibility: (vis) => {
+    if (vis) schedulePoll();
+    else if (pollTimer !== null) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
   },
   onInit: async (data) => {
     applyPresentation(data.presentation, {
@@ -994,6 +1746,7 @@ const bridge = createPanelClient({
     } catch (err) {
       setNotice(err?.message || 'Error', 'error');
     }
+    schedulePoll();
   },
 });
 
@@ -1004,25 +1757,28 @@ $('langBtn').onclick = () => {
   renderStatus(currentStatus);
 };
 
-$('refreshBtn').onclick = async () => {
-  setNotice('');
-  try {
-    const st = await bridge.call('status');
-    for (const node of st.nodes || []) {
-      if (node.enabled) await bridge.call('probe', { url: node.url });
-    }
-    renderStatus(await bridge.call('status'));
-  } catch (err) {
-    setNotice(err?.message || 'Error', 'error');
-  }
-};
+$('refreshBtn').onclick = () => runAction(async () => {
+  renderStatus(await bridge.call('probeAll'));
+});
+
+$('autoSelectBtn').onclick = () => runAction(async () => {
+  renderStatus(await bridge.call('setPolicy', { preferredNodeId: null }));
+});
+
+$('clearLockBtn').onclick = () => runAction(async () => {
+  renderStatus(await bridge.call('setPolicy', { preferredNodeId: null }));
+});
+
+$('tcpOnlyBtn').onclick = () => runAction(async () => {
+  const next = $('tcpOnlyBtn').getAttribute('aria-checked') !== 'true';
+  renderStatus(await bridge.call('setPolicy', { relayTcpWssOnly: next }));
+});
 
 $('addForm').onsubmit = async (ev) => {
   ev.preventDefault();
   const val = $('quickInput').value.trim();
   if (!val) return;
-  setNotice('');
-  try {
+  await runAction(async () => {
     let next;
     if (/^kiki-relay:\/\//i.test(val)) {
       next = await bridge.call('addNode', { uri: val });
@@ -1033,36 +1789,37 @@ $('addForm').onsubmit = async (ev) => {
     }
     $('quickInput').value = '';
     renderStatus(next);
-  } catch (err) {
-    setNotice(err?.message || 'Error', 'error');
-  }
+  });
 };
 
-$('toggleLocalBtn').onclick = async () => {
-  setNotice('');
-  try {
-    const running = currentStatus?.localServer?.state === 'running';
-    renderStatus(await bridge.call(running ? 'stopLocalServer' : 'startLocalServer'));
-  } catch (err) {
-    setNotice(err?.message || 'Error', 'error');
-  }
-};
+$('toggleLocalBtn').onclick = () => runAction(async () => {
+  const running = currentStatus?.localServer?.state === 'running';
+  renderStatus(await bridge.call(running ? 'stopLocalServer' : 'startLocalServer'));
+});
 
 $('copyShareBtn').onclick = () => {
   const uri = currentStatus?.localServer?.shareUri;
   if (uri) void copyTextSafe(uri, { button: $('copyShareBtn'), copiedLabel: t.copied, resetMs: 1200 });
 };
 
-$('copyDockerBtn').onclick = () => {
-  if (currentGuide?.dockerCommand) void copyTextSafe(currentGuide.dockerCommand, { button: $('copyDockerBtn'), copiedLabel: t.copied, resetMs: 1200 });
+$('copyDeployBtn').onclick = () => {
+  const snippet = currentDeploySnippet();
+  if (snippet) void copyTextSafe(snippet, { button: $('copyDeployBtn'), copiedLabel: t.copied, resetMs: 1200 });
 };
 
-$('copyProxyBtn').onclick = () => {
-  if (currentGuide?.proxySnippet) void copyTextSafe(currentGuide.proxySnippet, { button: $('copyProxyBtn'), copiedLabel: t.copied, resetMs: 1200 });
-};
+for (const id of ['deployHost', 'deployBasePath', 'deployPort', 'deployRegion', 'deployNodeId']) {
+  $(id).onchange = () => void refreshGuide();
+}
 
-$('deployHost').onchange = () => void refreshGuide();
-$('deployPort').onchange = () => void refreshGuide();
+for (const btn of document.querySelectorAll('#deployModePills button')) {
+  btn.onclick = () => {
+    deployMode = btn.dataset.mode || 'systemd';
+    for (const b of document.querySelectorAll('#deployModePills button')) {
+      b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+    }
+    renderDeployCode();
+  };
+}
 
 for (const btn of document.querySelectorAll('#proxyPills button')) {
   btn.onclick = () => {
@@ -1074,8 +1831,26 @@ for (const btn of document.querySelectorAll('#proxyPills button')) {
   };
 }
 
-window.addEventListener('pagehide', () => bridge.dispose());
+for (const btn of document.querySelectorAll('#dockerPills button')) {
+  btn.onclick = () => {
+    selectedDockerVariant = btn.dataset.docker || 'run';
+    for (const b of document.querySelectorAll('#dockerPills button')) {
+      b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+    }
+    renderDeployCode();
+  };
+}
+
+window.addEventListener('pagehide', () => {
+  if (pollTimer !== null) clearTimeout(pollTimer);
+  bridge.dispose();
+});
+
 applyStrings();
+if (typeof window.__KIKI_RELAY_TEST_BRIDGE__ === 'function') {
+  void bridge.call('status').then(renderStatus).catch(() => {});
+  void refreshGuide();
+}
 })();
 </script>
 </body>

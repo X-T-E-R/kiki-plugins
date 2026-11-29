@@ -6,12 +6,23 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:9440:9440"
+      - "3478:3478/udp"
+    volumes:
+      - kiki_relay_state:/var/lib/kiki-relay
     environment:
+      GOMEMLIMIT: "28MiB"
+      GOGC: "50"
       RELAY_HOST: "0.0.0.0"
       RELAY_PORT: "9440"
+      RELAY_STUN_PORT: "3478"
       RELAY_BASE_PATH: "/kiki-relay"
       RELAY_PUBLIC_URL: "wss://relay.example.com/kiki-relay"
+      RELAY_NODE_ID: "edge-1"
+      RELAY_REGION: "SG"
       RELAY_NAME: "Edge Relay"
       RELAY_HOST_TOKEN: "${RELAY_HOST_TOKEN:?Set RELAY_HOST_TOKEN}"
-      RELAY_SECRET: "${RELAY_SECRET:?Set RELAY_SECRET}"
+      RELAY_STATE_DIR: "/var/lib/kiki-relay"
       RELAY_TRUST_PROXY: "1"
+
+volumes:
+  kiki_relay_state:

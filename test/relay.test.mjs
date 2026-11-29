@@ -6,9 +6,10 @@ import path from 'node:path';
 
 import { packageFiles } from '../scripts/package-files.mjs';
 import { validateRegistration } from '../scripts/validate-registration.mjs';
-import { register } from '../plugins/official/kiki-relay/entry.mjs';
+import { register, slots } from '../plugins/official/kiki-relay/entry.mjs';
 import { definitions } from '../plugins/official/kiki-relay/lib/definitions.mjs';
-import { RelayPluginService } from '../plugins/official/kiki-relay/lib/service.mjs';
+import { RelayPluginService, generateRelayDeployGuide } from '../plugins/official/kiki-relay/lib/service.mjs';
+import { buildRelayGuiSlots, createRelaySlotHandlers } from '../plugins/official/kiki-relay/lib/slots.mjs';
 import {
   RELAY_WS_SUBPROTOCOL,
   canonicalOriginPath,
@@ -69,7 +70,12 @@ test('manifest, catalog entry, packaged server assets, and tool registrations ma
   const pluginRoot = path.resolve('plugins/official/kiki-relay');
   const manifest = JSON.parse(await readFile(path.join(pluginRoot, 'kimi.plugin.json'), 'utf8'));
   assert.equal(manifest['x-kiki'].activation, 'app');
+  assert.equal(manifest.version, '0.2.0');
   assert.equal(manifest['x-kiki'].panels[0].id, 'relay');
+  assert.equal(manifest['x-kiki'].panels[0].slot, 'rail');
+  assert.equal(manifest['x-kiki'].panels[0].rail?.defaultPinned, true);
+  assert.ok(manifest['x-kiki'].slots.includes('E12:server-gui-slots'));
+  assert.equal(typeof slots['E12:server-gui-slots'], 'function');
   assert.equal(manifest['x-kiki'].commands[0].name, 'relay-setup');
   assert.deepEqual(manifest['x-kiki'].tools, definitions);
 
@@ -82,6 +88,7 @@ test('manifest, catalog entry, packaged server assets, and tool registrations ma
   assert.equal(entry.source, './official/kiki-relay');
 
   const files = await packageFiles(pluginRoot);
+  assert.ok(files.includes('lib/slots.mjs'));
   assert.ok(files.includes('server/kiki-relay-server.mjs'));
   assert.ok(files.includes('server/Dockerfile'));
   assert.ok(files.includes('server/docker-compose.yml'));
@@ -260,7 +267,17 @@ test('kiki-relay-server enforces P-256 registration, single-use pool tokens, sta
   assert.equal(probeRes.headers.get('cache-control'), 'no-store');
   const probeBody = await probeRes.json();
   assert.equal(probeBody.ok, true);
-  assert.equal(probeBody.version, 1);
+  assert.equal(probeBody.version, 2);
+  assert.equal(probeBody.impl, 'node');
+  assert.deepEqual(probeBody.carriers, ['wss']);
+
+  // Verify zero per-stream polling timers remain in bridgeRelaySockets
+  const serverSource = await readFile(path.resolve('plugins/official/kiki-relay/server/kiki-relay-server.mjs'), 'utf8');
+  const bridgeBody = serverSource.slice(
+    serverSource.indexOf('function bridgeRelaySockets'),
+    serverSource.indexOf('export async function startKikiRelayServer'),
+  );
+  assert.equal(bridgeBody.includes('setInterval'), false, 'bridgeRelaySockets must not use polling setInterval timers');
 
   await assert.rejects(
     new Promise((resolve, reject) => {
@@ -417,4 +434,116 @@ test('kiki-relay-server enforces P-256 registration, single-use pool tokens, sta
   });
   assert.equal(echoed2, 'burst:tls-client-hello-2');
   client2.close();
+});
+
+test('E12 rail-item status dots preserve authoritative KAP snapshot on transient read errors and deploy recipes enforce strict shell quoting', async () => {
+  let kapFailing = false;
+  let kapSnapshot = {
+    schemaVersion: 1,
+    revision: 4,
+    inboundEnabled: true,
+    homeNodeId: 'sg-1',
+    standbyNodeIds: ['eu-1'],
+    policy: { preferredNodeId: null, relayTcpWssOnly: false, p2pEnabled: true },
+    nodes: [
+      {
+        id: 'sg-1',
+        label: 'Singapore',
+        url: 'wss://sg.example.com/kiki-relay',
+        role: 'auto',
+        enabled: true,
+        tokenConfigured: true,
+        slot: 'home',
+        connected: true,
+        rttMs: 38,
+        region: 'SG',
+        capabilities: { impl: 'go', carriers: ['wss'], stunPort: 3478, bbr: 'active', transitPeers: ['eu-1'] },
+      },
+    ],
+    subscriptions: [],
+  };
+
+  let clock = 10_000;
+  const service = new RelayPluginService({
+    kapOrigin: 'http://127.0.0.1:59001',
+    ownerToken: 'owner-tok',
+    nowFn: () => clock,
+    fetchFn: async (url, init = {}) => {
+      if (kapFailing) throw new Error('ECONNRESET transient');
+      const parsed = new URL(url);
+      if (init.method === 'GET' && parsed.pathname === '/api/remote-connections/relays') {
+        return Response.json({ code: 0, msg: 'ok', data: kapSnapshot });
+      }
+      if (init.method === 'PATCH' && parsed.pathname === '/api/remote-connections/relays/policy') {
+        const patch = JSON.parse(init.body);
+        kapSnapshot = {
+          ...kapSnapshot,
+          revision: kapSnapshot.revision + 1,
+          policy: { ...kapSnapshot.policy, ...patch },
+          preferredFallbackReason: patch.preferredNodeId === 'tyo-1' ? '已锁定东京 · 暂回退新加坡' : undefined,
+        };
+        return Response.json({ code: 0, msg: 'ok', data: kapSnapshot });
+      }
+      if (init.method === 'POST' && parsed.pathname === '/api/remote-connections/relays/nodes/sg-1/reconnect') {
+        return Response.json({ code: 0, msg: 'ok', data: kapSnapshot });
+      }
+      throw new Error(`Unexpected ${init.method} ${url}`);
+    },
+  });
+
+  const slotHandlers = createRelaySlotHandlers(service);
+  const desc1 = await slotHandlers['E12:server-gui-slots']({ kind: 'describe' });
+  assert.equal(desc1.guiSlots[0].slot, 'rail-item');
+  assert.equal(desc1.guiSlots[0].dotTone, 'ok');
+  assert.equal(desc1.guiSlots[0].badgeText, '38ms');
+
+  // Advance clock past cache TTL and simulate transient KAP read error:
+  // authoritative snapshot MUST be preserved (dotTone stays 'ok', not overwritten to empty/error).
+  clock += 20_000;
+  kapFailing = true;
+  const descStale = await slotHandlers['E12:server-gui-slots']({ kind: 'describe' });
+  assert.equal(descStale.guiSlots[0].dotTone, 'ok');
+  assert.equal(descStale.guiSlots[0].badgeText, '38ms');
+  const trySnap = await service.tryStatus();
+  assert.equal(trySnap.nodes.length, 1);
+
+  // Recover KAP and apply locked-node fallback policy -> dotTone becomes 'warn'
+  kapFailing = false;
+  await service.panel('setPolicy', { preferredNodeId: 'tyo-1', relayTcpWssOnly: true });
+  clock += 10_000;
+  const descWarn = await slotHandlers['E12:server-gui-slots']({ kind: 'describe' });
+  assert.equal(descWarn.guiSlots[0].dotTone, 'warn');
+  assert.match(descWarn.guiSlots[0].tooltip.zh, /已锁定东京/);
+
+  // Reconnect action works cleanly
+  const reconnected = await service.panel('reconnectNode', { id: 'sg-1' });
+  assert.equal(reconnected.policy.relayTcpWssOnly, true);
+
+  // Offline all nodes -> 'error'
+  const offlineSlots = buildRelayGuiSlots('kiki-relay', {
+    nodes: [{ id: 'sg-1', label: 'SG', url: 'wss://sg.example.com', enabled: true, connected: false, slot: 'error' }],
+  });
+  assert.equal(offlineSlots[0].dotTone, 'error');
+
+  // Deploy guide strict shell escaping & fresh-VPS recipes
+  const safeGuide = generateRelayDeployGuide({
+    publicHost: 'evil.example.com; rm -rf /',
+    basePath: '/kiki-relay$(whoami)',
+    port: 9440,
+    region: 'EU',
+    nodeId: 'eu-1',
+    proxyTarget: 'caddy',
+  });
+  assert.equal(safeGuide.publicHost, 'relay.example.com');
+  assert.equal(safeGuide.basePath, '/kiki-relay');
+  assert.match(safeGuide.systemdCommand, /GOMEMLIMIT=28MiB/);
+  assert.match(safeGuide.systemdCommand, /StateDirectory=kiki-relay/);
+  assert.match(safeGuide.systemdCommand, /EnvironmentFile=\/etc\/kiki-relay\.env/);
+  assert.equal(safeGuide.systemdCommand.includes('mkdir -p /var/lib/kiki-relay'), false);
+  assert.match(safeGuide.dockerCommand, /kiki-relay-state:\/var\/lib\/kiki-relay/);
+  assert.match(safeGuide.railwayGuide, /RELAY_STUN_PORT=0/);
+
+  // Dockerfile must not hardcode RELAY_PORT so PaaS $PORT works automatically
+  const dockerfile = await readFile(path.resolve('plugins/official/kiki-relay/server/Dockerfile'), 'utf8');
+  assert.equal(/RELAY_PORT=/.test(dockerfile), false, 'Dockerfile must not bake RELAY_PORT so Railway $PORT works');
 });

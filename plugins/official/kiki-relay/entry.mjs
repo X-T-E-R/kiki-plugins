@@ -1,5 +1,6 @@
 import { definitions } from './lib/definitions.mjs';
 import { generateRelayDeployGuide, RelayPluginService } from './lib/service.mjs';
+import { createRelaySlotHandlers } from './lib/slots.mjs';
 
 const service = new RelayPluginService();
 
@@ -9,10 +10,7 @@ export function register(api) {
       try {
         if (definition.name === 'relay_status') {
           if (args.probe === true) {
-            const current = await service.status();
-            await Promise.allSettled(
-              current.nodes.filter((n) => n.enabled).map((n) => service.probe(n.url)),
-            );
+            return { output: JSON.stringify(await service.probeAll()), isError: false };
           }
           return { output: JSON.stringify(await service.status()), isError: false };
         }
@@ -41,5 +39,7 @@ export function deactivate() {
 export function handlePanelRequest(action, args) {
   return service.panel(action, args);
 }
+
+export const slots = createRelaySlotHandlers(service);
 
 export { service };

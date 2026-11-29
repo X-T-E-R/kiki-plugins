@@ -59,8 +59,8 @@
       "id": "kiki-relay",
       "tier": "official",
       "displayName": "Encrypted Relay",
-      "version": "0.1.0",
-      "description": "Reach Kiki spaces without a public IP through self-hosted encrypted relays with end-to-end TLS pinning.",
+      "version": "0.2.0",
+      "description": "Reach Kiki spaces without a public IP through low-overhead self-hosted encrypted relays with embedded STUN, Linux BBR, 1-leg inter-relay transit, and end-to-end TLS pinning.",
       "keywords": [
         "relay",
         "derp",
