@@ -111,15 +111,19 @@ type bufioReaderWrap struct {
 
 type idlePoolSocket struct {
 	conn       net.Conn
+	br         *bufio.Reader
 	mu         sync.Mutex
 	activated  bool
+	dead       bool
 	addedAt    time.Time
 	lastPingAt time.Time
+	watchDone  chan struct{}
 }
 
 type poolWaiter struct {
 	ticket string
 	ch     chan net.Conn
+	done   bool
 }
 
 type hostEntry struct {
@@ -585,7 +589,8 @@ func (s *Server) runHousekeeping() {
 
 		for _, sock := range toClose {
 			sock.mu.Lock()
-			if !sock.activated {
+			if !sock.activated && !sock.dead {
+				sock.dead = true
 				sock.activated = true
 				_ = writeWSControlFrameLocked(sock.conn, ws.StateServerSide, ws.OpClose, []byte{0x03, 0xe8}, 2*time.Second)
 				s.closeTrackedConn(sock.conn)
@@ -594,22 +599,19 @@ func (s *Server) runHousekeeping() {
 		}
 		for _, sock := range toPing {
 			sock.mu.Lock()
-			if sock.activated {
+			if sock.activated || sock.dead {
 				sock.mu.Unlock()
 				continue
 			}
 			err := writeWSControlFrameLocked(sock.conn, ws.StateServerSide, ws.OpPing, nil, 2*time.Second)
+			if err != nil {
+				sock.dead = true
+				sock.activated = true
+			}
 			sock.mu.Unlock()
 			if err != nil {
 				s.closeTrackedConn(sock.conn)
-				h.mu.Lock()
-				for i, item := range h.idlePool {
-					if item == sock {
-						h.idlePool = append(h.idlePool[:i], h.idlePool[i+1:]...)
-						break
-					}
-				}
-				h.mu.Unlock()
+				removeIdlePoolSocket(h, sock)
 			}
 		}
 	}
@@ -1274,13 +1276,20 @@ func (s *Server) closeHostEntry(entry *hostEntry, reason string) {
 	waiters := entry.fifoWaiters
 	entry.fifoWaiters = nil
 	entry.pendingTickets = make(map[string]*poolWaiter)
+	for _, w := range waiters {
+		if !w.done {
+			w.done = true
+			close(w.ch)
+		}
+	}
 	entry.mu.Unlock()
 
 	for _, sock := range idle {
+		sock.mu.Lock()
+		sock.dead = true
+		sock.activated = true
+		sock.mu.Unlock()
 		s.closeTrackedConn(sock.conn)
-	}
-	for _, w := range waiters {
-		close(w.ch)
 	}
 	writeWSClose(entry.control, &entry.controlMu, ws.StateServerSide, ws.StatusNormalClosure, reason)
 	s.closeTrackedConn(entry.control)
@@ -1372,15 +1381,19 @@ func (s *Server) registerPoolSocket(entry *hostEntry, poolConn net.Conn, ticket 
 		return
 	}
 
-	// 1. Direct ticket match waiter
+	// 1. Direct ticket match waiter (deliver under entry.mu so timeout/stop can never race and leak poolConn)
 	if ticket != "" {
 		if waiter, ok := entry.pendingTickets[ticket]; ok {
 			delete(entry.pendingTickets, ticket)
 			removeWaiterFromFIFO(&entry.fifoWaiters, waiter)
+			delivered := false
+			if !waiter.done {
+				waiter.done = true
+				waiter.ch <- poolConn
+				delivered = true
+			}
 			entry.mu.Unlock()
-			select {
-			case waiter.ch <- poolConn:
-			default:
+			if !delivered {
 				s.closeTrackedConn(poolConn)
 			}
 			return
@@ -1388,36 +1401,173 @@ func (s *Server) registerPoolSocket(entry *hostEntry, poolConn net.Conn, ticket 
 	}
 
 	// 2. FIFO waiter
-	if len(entry.fifoWaiters) > 0 {
+	for len(entry.fifoWaiters) > 0 {
 		waiter := entry.fifoWaiters[0]
 		entry.fifoWaiters = entry.fifoWaiters[1:]
 		delete(entry.pendingTickets, waiter.ticket)
-		entry.mu.Unlock()
-		select {
-		case waiter.ch <- poolConn:
-		default:
-			s.closeTrackedConn(poolConn)
+		if !waiter.done {
+			waiter.done = true
+			waiter.ch <- poolConn
+			entry.mu.Unlock()
+			return
 		}
-		return
 	}
 
-	// 3. Push to bounded idle pool (evicting oldest if full)
+	// 3. Push to bounded idle pool (evicting oldest if full) and start idle close/EOF watcher.
 	var dropped []*idlePoolSocket
 	for len(entry.idlePool) >= s.cfg.MaxWarmPool {
 		dropped = append(dropped, entry.idlePool[0])
 		entry.idlePool = entry.idlePool[1:]
 	}
 	now := s.nowFn()
-	entry.idlePool = append(entry.idlePool, &idlePoolSocket{
+	sock := &idlePoolSocket{
 		conn:       poolConn,
+		br:         bufio.NewReaderSize(poolConn, 256),
 		addedAt:    now,
 		lastPingAt: now,
-	})
+		watchDone:  make(chan struct{}),
+	}
+	entry.idlePool = append(entry.idlePool, sock)
+	s.wg.Add(1)
 	entry.mu.Unlock()
 
+	go s.watchIdlePoolSocket(entry, sock)
+
 	for _, d := range dropped {
-		writeWSClose(d.conn, &d.mu, ws.StateServerSide, ws.StatusNormalClosure, "pool full")
+		d.mu.Lock()
+		if !d.activated && !d.dead {
+			d.dead = true
+			d.activated = true
+			_ = writeWSControlFrameLocked(d.conn, ws.StateServerSide, ws.OpClose, []byte{0x03, 0xe8}, 2*time.Second)
+		}
+		d.mu.Unlock()
 		s.closeTrackedConn(d.conn)
+	}
+}
+
+func removeIdlePoolSocket(entry *hostEntry, target *idlePoolSocket) {
+	entry.mu.Lock()
+	for i, item := range entry.idlePool {
+		if item == target {
+			entry.idlePool = append(entry.idlePool[:i], entry.idlePool[i+1:]...)
+			break
+		}
+	}
+	entry.mu.Unlock()
+}
+
+// watchIdlePoolSocket monitors an idle warm-pool socket for peer Close frames (e.g. "pool shrink",
+// "burst ticket expired"), EOF, or read errors so dead sockets are evicted immediately instead of
+// being handed to future clients. Yields ownership cleanly when dispatchClientStream claims the socket.
+func (s *Server) watchIdlePoolSocket(entry *hostEntry, sock *idlePoolSocket) {
+	defer s.wg.Done()
+	defer close(sock.watchDone)
+
+	markDeadAndClose := func(sendCloseAck bool, closeCode ws.StatusCode, closeReason string) {
+		sock.mu.Lock()
+		alreadyDead := sock.dead
+		sock.dead = true
+		sock.activated = true
+		if sendCloseAck && !alreadyDead {
+			var payload []byte
+			if closeCode != 0 {
+				if len(closeReason) > 120 {
+					closeReason = closeReason[:120]
+				}
+				payload = make([]byte, 2+len(closeReason))
+				payload[0] = byte(closeCode >> 8)
+				payload[1] = byte(closeCode)
+				copy(payload[2:], closeReason)
+			}
+			_ = writeWSControlFrameLocked(sock.conn, ws.StateServerSide, ws.OpClose, payload, 1*time.Second)
+		}
+		sock.mu.Unlock()
+		removeIdlePoolSocket(entry, sock)
+		s.closeTrackedConn(sock.conn)
+	}
+
+	for {
+		sock.mu.Lock()
+		claimed := sock.activated
+		dead := sock.dead
+		sock.mu.Unlock()
+		if dead {
+			removeIdlePoolSocket(entry, sock)
+			return
+		}
+		if claimed {
+			return
+		}
+
+		// Peek 1 byte so a SetReadDeadline activation wake never consumes a partial WS header.
+		_, err := sock.br.Peek(1)
+		if err != nil {
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Timeout() {
+				sock.mu.Lock()
+				isClaimed := sock.activated && !sock.dead
+				sock.mu.Unlock()
+				if isClaimed {
+					return
+				}
+				continue
+			}
+			markDeadAndClose(false, 0, "")
+			return
+		}
+
+		hdr, err := ws.ReadHeader(sock.br)
+		if err != nil {
+			markDeadAndClose(false, 0, "")
+			return
+		}
+		if !hdr.Masked {
+			markDeadAndClose(true, ws.StatusProtocolError, "unmasked frame")
+			return
+		}
+		if !hdr.OpCode.IsControl() {
+			markDeadAndClose(true, ws.StatusProtocolError, "unexpected data before activate")
+			return
+		}
+		if hdr.Length > MaxControlPayload {
+			markDeadAndClose(true, ws.StatusProtocolError, "control payload too large")
+			return
+		}
+		var ctrl []byte
+		if hdr.Length > 0 {
+			ctrl = make([]byte, hdr.Length)
+			if _, err := io.ReadFull(sock.br, ctrl); err != nil {
+				markDeadAndClose(false, 0, "")
+				return
+			}
+			ws.Cipher(ctrl, hdr.Mask, 0)
+		}
+
+		switch hdr.OpCode {
+		case ws.OpPing:
+			sock.mu.Lock()
+			var writeErr error
+			if !sock.dead && !sock.activated {
+				writeErr = writeWSControlFrameLocked(sock.conn, ws.StateServerSide, ws.OpPong, ctrl, 2*time.Second)
+			}
+			sock.mu.Unlock()
+			if writeErr != nil {
+				markDeadAndClose(false, 0, "")
+				return
+			}
+		case ws.OpPong:
+			// Keepalive pong consumed cleanly while idle.
+		case ws.OpClose:
+			code := ws.StatusNormalClosure
+			if len(ctrl) >= 2 {
+				code = ws.StatusCode(uint16(ctrl[0])<<8 | uint16(ctrl[1]))
+			}
+			markDeadAndClose(true, code, "")
+			return
+		default:
+			markDeadAndClose(true, ws.StatusProtocolError, "unsupported control frame")
+			return
+		}
 	}
 }
 
@@ -1595,11 +1745,27 @@ func (s *Server) dispatchClientStream(entry *hostEntry, clientConn net.Conn) {
 
 		activateMsg := []byte(`{"type":"activate"}`)
 		candidate.mu.Lock()
-		if candidate.activated {
+		if candidate.activated || candidate.dead {
 			candidate.mu.Unlock()
 			continue
 		}
 		candidate.activated = true
+		candidate.mu.Unlock()
+
+		// Stop the idle watcher cleanly and acquire exclusive read ownership of candidate.conn.
+		_ = candidate.conn.SetReadDeadline(time.Unix(1, 0))
+		<-candidate.watchDone
+
+		candidate.mu.Lock()
+		isDead := candidate.dead
+		candidate.mu.Unlock()
+		if isDead {
+			s.closeTrackedConn(candidate.conn)
+			continue
+		}
+		_ = candidate.conn.SetReadDeadline(time.Time{})
+
+		candidate.mu.Lock()
 		err := writeWSTextFrameLocked(candidate.conn, ws.StateServerSide, activateMsg, 3*time.Second)
 		candidate.mu.Unlock()
 		if err != nil {
@@ -1609,8 +1775,9 @@ func (s *Server) dispatchClientStream(entry *hostEntry, clientConn net.Conn) {
 
 		// Notify host to replenish 1 warm pool socket (v1 compatible)
 		_ = entry.sendControlJSON(map[string]any{"type": "replenish", "need": 1})
+		pumpConn := wrapBufferedConn(candidate.conn, candidate.br)
 		defer s.untrackConn(candidate.conn)
-		PumpWebSockets(clientConn, ws.StateServerSide, candidate.conn, ws.StateServerSide)
+		PumpWebSockets(clientConn, ws.StateServerSide, pumpConn, ws.StateServerSide)
 		return
 	}
 
@@ -1621,6 +1788,20 @@ func (s *Server) dispatchClientStream(entry *hostEntry, clientConn net.Conn) {
 	waiter := &poolWaiter{
 		ticket: openTicket,
 		ch:     make(chan net.Conn, 1),
+	}
+
+	cancelWaiter := func() {
+		entry.mu.Lock()
+		delete(entry.pendingTickets, openTicket)
+		removeWaiterFromFIFO(&entry.fifoWaiters, waiter)
+		alreadyDelivered := waiter.done
+		waiter.done = true
+		entry.mu.Unlock()
+		if alreadyDelivered {
+			if extra, ok := <-waiter.ch; ok && extra != nil {
+				s.closeTrackedConn(extra)
+			}
+		}
 	}
 
 	entry.mu.Lock()
@@ -1647,10 +1828,7 @@ func (s *Server) dispatchClientStream(entry *hostEntry, clientConn net.Conn) {
 		"ticket": openTicket,
 		"count":  desiredCount,
 	}); err != nil {
-		entry.mu.Lock()
-		delete(entry.pendingTickets, openTicket)
-		removeWaiterFromFIFO(&entry.fifoWaiters, waiter)
-		entry.mu.Unlock()
+		cancelWaiter()
 		var mu sync.Mutex
 		writeWSClose(clientConn, &mu, ws.StateServerSide, wsStatusTryAgainLater, "host control error")
 		_ = clientConn.Close()
@@ -1683,23 +1861,13 @@ func (s *Server) dispatchClientStream(entry *hostEntry, clientConn net.Conn) {
 		PumpWebSockets(clientConn, ws.StateServerSide, poolConn, ws.StateServerSide)
 
 	case <-timer.C:
-		entry.mu.Lock()
-		delete(entry.pendingTickets, openTicket)
-		removeWaiterFromFIFO(&entry.fifoWaiters, waiter)
-		entry.mu.Unlock()
-		// Drain if a socket raced onto waiter.ch
-		select {
-		case extra, ok := <-waiter.ch:
-			if ok && extra != nil {
-				s.closeTrackedConn(extra)
-			}
-		default:
-		}
+		cancelWaiter()
 		var mu sync.Mutex
 		writeWSClose(clientConn, &mu, ws.StateServerSide, wsStatusTryAgainLater, "relay pool timeout")
 		_ = clientConn.Close()
 
 	case <-s.stopCh:
+		cancelWaiter()
 		var mu sync.Mutex
 		writeWSClose(clientConn, &mu, ws.StateServerSide, ws.StatusGoingAway, "server stopping")
 		_ = clientConn.Close()

@@ -651,3 +651,219 @@ func TestXFFRightmostSelectionAndBucketMapBound(t *testing.T) {
 		t.Fatalf("expected new IP admitted after expired buckets pruned, got %d", stAfterPrune)
 	}
 }
+
+func TestLens6_IdlePoolHostShrinkEvictsDeadSocketsAndNeverHandsThemToClients(t *testing.T) {
+	srv, err := StartServer(Config{
+		Host:          "127.0.0.1",
+		Port:          0,
+		BaseWarmPool:  2,
+		MaxWarmPool:   8,
+		RequireTicket: true,
+		STUNPort:      0,
+	})
+	if err != nil {
+		t.Fatalf("StartServer: %v", err)
+	}
+	defer srv.Stop(context.Background())
+	baseWS := fmt.Sprintf("ws://127.0.0.1:%d", srv.Port())
+
+	hostID := newTestHostIdentity(t)
+	ctrlConn, capKey, _ := registerTestHost(t, baseWS, "", hostID)
+	defer ctrlConn.Close()
+	grantTicket := mintTestGrantTicket(capKey, hostID.fp, "grant_lens6")
+
+	// Control responder handles burst `open` fallback after the 2 remaining live sockets are consumed.
+	var ctrlWg sync.WaitGroup
+	ctrlWg.Add(1)
+	go func() {
+		defer ctrlWg.Done()
+		for {
+			raw, op, err := wsutil.ReadServerData(ctrlConn)
+			if err != nil {
+				return
+			}
+			if op != ws.OpText {
+				continue
+			}
+			var msg struct {
+				Type   string `json:"type"`
+				Ticket string `json:"ticket"`
+			}
+			if json.Unmarshal(raw, &msg) == nil && msg.Type == "open" && msg.Ticket != "" {
+				pConn, _, _, err := openTestPool(t, baseWS, "", capKey, hostID.fp, msg.Ticket)
+				if err == nil {
+					go func(c net.Conn) {
+						defer c.Close()
+						_, _, _ = wsutil.ReadServerData(c) // activate
+						d, op, err := wsutil.ReadServerData(c)
+						if err == nil && op == ws.OpBinary {
+							_ = wsutil.WriteClientBinary(c, append([]byte("open-echo:"), d...))
+						}
+					}(pConn)
+				}
+			}
+		}
+	}()
+
+	// Open 4 idle pool sockets (simulating post-burst adaptive warm pool).
+	pools := make([]net.Conn, 4)
+	for i := 0; i < 4; i++ {
+		pc, _, _, err := openTestPool(t, baseWS, "", capKey, hostID.fp, "")
+		if err != nil {
+			t.Fatalf("openTestPool %d: %v", i, err)
+		}
+		pools[i] = pc
+		defer pc.Close()
+	}
+
+	// Wait until all 4 are registered in idlePool.
+	wait4 := time.Now().Add(1 * time.Second)
+	for time.Now().Before(wait4) && srv.Stats().WarmSockets < 4 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := srv.Stats().WarmSockets; got != 4 {
+		t.Fatalf("expected 4 warm sockets before shrink, got %d", got)
+	}
+
+	// Start echo handlers on the 2 newer live sockets (pools[2] & pools[3]).
+	for i := 2; i < 4; i++ {
+		go func(idx int, c net.Conn) {
+			defer c.Close()
+			raw, op, err := wsutil.ReadServerData(c)
+			if err != nil || op != ws.OpText || !bytes.Contains(raw, []byte(`"activate"`)) {
+				return
+			}
+			d, op, err := wsutil.ReadServerData(c)
+			if err == nil && op == ws.OpBinary {
+				_ = wsutil.WriteClientBinary(c, append([]byte(fmt.Sprintf("warm%d-echo:", idx)), d...))
+			}
+		}(i, pools[i])
+	}
+
+	// Simulate Node `ws` host-side adaptive pool shrink: send Close(1000, "pool shrink")
+	// on the 2 oldest idle sockets (pools[0], pools[1]) WITHOUT tearing down TCP first.
+	for i := 0; i < 2; i++ {
+		var closeMu sync.Mutex
+		writeWSClose(pools[i], &closeMu, ws.StateClientSide, ws.StatusNormalClosure, "pool shrink")
+	}
+
+	// Relay's idle watcher must immediately read the Close frames, reply with Close ack,
+	// and evict both dead sockets from entry.idlePool (WarmSockets: 4 -> 2).
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) && srv.Stats().WarmSockets != 2 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := srv.Stats().WarmSockets; got != 2 {
+		t.Fatalf("expected WarmSockets to drop from 4 to 2 immediately after host pool shrink, got %d", got)
+	}
+
+	// Subsequent 4 client connections (2 warm + 2 open fallback) must ALL succeed 100% cleanly!
+	for i := 0; i < 4; i++ {
+		c, status, err := dialWS(t, fmt.Sprintf("%s/v1/stream?target=%s&rt=%s", baseWS, hostID.fp, url.QueryEscape(grantTicket)), "", []string{RelayWSSubprotocol}, nil)
+		if err != nil || status != http.StatusSwitchingProtocols {
+			t.Fatalf("post-shrink client #%d dial failed: status=%d err=%v", i, status, err)
+		}
+		payload := []byte(fmt.Sprintf("probe-%d", i))
+		if err := wsutil.WriteClientBinary(c, payload); err != nil {
+			_ = c.Close()
+			t.Fatalf("post-shrink client #%d write failed: %v", i, err)
+		}
+		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		got, op, err := wsutil.ReadServerData(c)
+		_ = c.Close()
+		if err != nil || op != ws.OpBinary || !bytes.HasSuffix(got, payload) {
+			t.Fatalf("post-shrink client #%d failed (dead pool socket handed off?): op=%v got=%q err=%v", i, op, string(got), err)
+		}
+	}
+
+	_ = ctrlConn.Close()
+	ctrlWg.Wait()
+}
+
+func TestLens6_WaiterTimeoutNeverLeaksConcurrentlyDeliveredPoolSocket(t *testing.T) {
+	srv, err := StartServer(Config{
+		Host:            "127.0.0.1",
+		Port:            0,
+		OpenPoolTimeout: 35 * time.Millisecond,
+		RequireTicket:   true,
+		STUNPort:        0,
+	})
+	if err != nil {
+		t.Fatalf("StartServer: %v", err)
+	}
+	defer srv.Stop(context.Background())
+	baseWS := fmt.Sprintf("ws://127.0.0.1:%d", srv.Port())
+
+	hostID := newTestHostIdentity(t)
+	ctrlConn, capKey, _ := registerTestHost(t, baseWS, "", hostID)
+	defer ctrlConn.Close()
+	grantTicket := mintTestGrantTicket(capKey, hostID.fp, "grant_race_waiter")
+
+	// Host deliberately races pool delivery right around OpenPoolTimeout (35ms).
+	var ctrlWg sync.WaitGroup
+	ctrlWg.Add(1)
+	go func() {
+		defer ctrlWg.Done()
+		for {
+			raw, op, err := wsutil.ReadServerData(ctrlConn)
+			if err != nil {
+				return
+			}
+			if op != ws.OpText {
+				continue
+			}
+			var msg struct {
+				Type   string `json:"type"`
+				Ticket string `json:"ticket"`
+			}
+			if json.Unmarshal(raw, &msg) == nil && msg.Type == "open" && msg.Ticket != "" {
+				go func(ticket string) {
+					time.Sleep(35 * time.Millisecond)
+					pc, _, _, err := openTestPool(t, baseWS, "", capKey, hostID.fp, ticket)
+					if err == nil {
+						// Read until server closes (either after activate or after timeout drain).
+						_ = pc.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+						_, _, _ = wsutil.ReadServerData(pc)
+						_ = pc.Close()
+					}
+				}(msg.Ticket)
+			}
+		}
+	}()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 12; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c, _, err := dialWS(t, fmt.Sprintf("%s/v1/stream?target=%s&rt=%s", baseWS, hostID.fp, url.QueryEscape(grantTicket)), "", []string{RelayWSSubprotocol}, nil)
+			if err != nil {
+				return
+			}
+			_ = c.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+			_, _, _ = wsutil.ReadServerData(c)
+			_ = c.Close()
+		}()
+	}
+	wg.Wait()
+
+	// Wait briefly for all server stream goroutines & timed-out pool sockets to close cleanly.
+	_ = ctrlConn.Close()
+	ctrlWg.Wait()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		srv.mu.Lock()
+		remaining := len(srv.activeConns)
+		srv.mu.Unlock()
+		if remaining == 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	srv.mu.Lock()
+	remaining := len(srv.activeConns)
+	srv.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("leaked %d tracked connections after waiter timeout race", remaining)
+	}
+}

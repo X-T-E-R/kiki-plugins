@@ -609,12 +609,28 @@ export async function startKikiRelayServer(options = {}) {
   const popHealthyIdleSocket = (entry) => {
     while (entry.idlePool.length > 0) {
       const candidate = entry.idlePool.shift();
-      if (candidate.ws.readyState === WebSocket.OPEN) {
-        clearInterval(candidate.pingTimer);
+      candidate.cleanup?.();
+      if (candidate.ws.readyState === WebSocket.OPEN && !candidate.ws._socket?.destroyed) {
         return candidate.ws;
       }
+      try { candidate.ws.terminate(); } catch {}
     }
     return undefined;
+  };
+
+  const tryActivateIdleSocket = (clientWs, hostPoolWs, onFinished) => {
+    if (hostPoolWs.readyState !== WebSocket.OPEN || hostPoolWs._socket?.destroyed) {
+      try { hostPoolWs.terminate(); } catch {}
+      return false;
+    }
+    try {
+      hostPoolWs.send(JSON.stringify({ type: 'activate' }), { binary: false, compress: false });
+    } catch {
+      try { hostPoolWs.terminate(); } catch {}
+      return false;
+    }
+    bridgeRelaySockets(clientWs, hostPoolWs, onFinished);
+    return true;
   };
 
   const handoffPoolToClient = (entry, clientWs, hostPoolWs, onFinished) => {
@@ -638,7 +654,7 @@ export async function startKikiRelayServer(options = {}) {
     }
     clearInterval(entry.pingTimer);
     for (const item of entry.idlePool.splice(0)) {
-      clearInterval(item.pingTimer);
+      item.cleanup?.();
       item.ws.terminate();
     }
     for (const [, waiter] of entry.pendingTickets) {
@@ -849,7 +865,7 @@ export async function startKikiRelayServer(options = {}) {
     while (entry.idlePool.length >= maxWarmPool) {
       const dropped = entry.idlePool.shift();
       if (dropped) {
-        clearInterval(dropped.pingTimer);
+        dropped.cleanup?.();
         dropped.ws.close(1000, 'pool full');
       }
     }
@@ -866,18 +882,33 @@ export async function startKikiRelayServer(options = {}) {
     }, HEARTBEAT_INTERVAL_MS);
     pingTimer.unref?.();
 
-    poolWs.on('pong', () => { alive = true; });
+    const onPong = () => { alive = true; };
+    poolWs.on('pong', onPong);
 
-    const record = { ws: poolWs, pingTimer };
-    entry.idlePool.push(record);
-
+    const record = { ws: poolWs, pingTimer, cleanup: null };
     const removeIdle = () => {
-      clearInterval(pingTimer);
+      record.cleanup?.();
       const idx = entry.idlePool.indexOf(record);
       if (idx !== -1) entry.idlePool.splice(idx, 1);
     };
+    const onUnexpectedIdleMessage = () => {
+      removeIdle();
+      try { poolWs.close(1002, 'unexpected data before activate'); } catch { poolWs.terminate(); }
+    };
+    record.cleanup = () => {
+      clearInterval(pingTimer);
+      poolWs.off('pong', onPong);
+      poolWs.off('close', removeIdle);
+      poolWs.off('error', removeIdle);
+      poolWs.off('message', onUnexpectedIdleMessage);
+      poolWs._socket?.off('end', removeIdle);
+    };
+    entry.idlePool.push(record);
+
     poolWs.once('close', removeIdle);
     poolWs.once('error', removeIdle);
+    poolWs.once('message', onUnexpectedIdleMessage);
+    poolWs._socket?.once('end', removeIdle);
   });
 
   streamWss.on('connection', (clientWs, _req, targetFp, clientIp, reservedEntry, releaseStreamSlot) => {
@@ -891,15 +922,17 @@ export async function startKikiRelayServer(options = {}) {
       return;
     }
 
-    const warmWs = popHealthyIdleSocket(entry);
-    if (warmWs) {
-      try {
-        entry.controlWs.send(JSON.stringify({ type: 'replenish', need: 1 }));
-      } catch {
-        // Control socket errors are handled by controlWs lifecycle.
+    while (entry.idlePool.length > 0) {
+      const warmWs = popHealthyIdleSocket(entry);
+      if (!warmWs) break;
+      if (tryActivateIdleSocket(clientWs, warmWs, releaseStreamSlot)) {
+        try {
+          entry.controlWs.send(JSON.stringify({ type: 'replenish', need: 1 }));
+        } catch {
+          // Control socket errors are handled by controlWs lifecycle.
+        }
+        return;
       }
-      handoffPoolToClient(entry, clientWs, warmWs, releaseStreamSlot);
-      return;
     }
 
     if (entry.fifoWaiters.length >= maxPendingWaiters) {
@@ -1274,7 +1307,10 @@ export async function startKikiRelayServer(options = {}) {
     shareUri,
     stats: () => ({
       registeredHosts: hosts.size,
-      warmSockets: [...hosts.values()].reduce((acc, e) => acc + e.idlePool.length, 0),
+      warmSockets: [...hosts.values()].reduce(
+        (acc, e) => acc + e.idlePool.filter((item) => item.ws.readyState === WebSocket.OPEN && !item.ws._socket?.destroyed).length,
+        0,
+      ),
       activeClientStreams: globalStreams,
       pendingWaiters: [...hosts.values()].reduce((acc, e) => acc + e.fifoWaiters.length, 0),
       rateBucketCount: ipRateBuckets.size,

@@ -378,3 +378,97 @@ test('M3 & XFF/bucket bounds (Node): grant expiry/revocation, rightmost XFF, and
     101,
   );
 });
+
+test('Lens 6 (Node): host-side pool shrink close(1000, "pool shrink") evicts dead idle sockets and subsequent clients succeed 100%', async (t) => {
+  const relay = await startKikiRelayServer({
+    host: '127.0.0.1',
+    port: 0,
+    maxWarmPool: 8,
+    requireTicket: true,
+  });
+  t.after(() => relay.stop());
+  const baseWs = `ws://127.0.0.1:${relay.port}`;
+
+  const hostId = generateHostIdentity();
+  const { ws: ctrlWs, registered } = await registerHost(baseWs, hostId);
+  t.after(() => ctrlWs.terminate());
+  const capKey = registered.capKey;
+  const grantTicket = mintGrantTicket(capKey, hostId.fp, 'grant_lens6_node');
+
+  const openPool = (ticket = '') => {
+    const nonce = randomBytes(16).toString('hex');
+    const poolToken = mintPoolToken(capKey, hostId.fp, nonce, ticket);
+    const params = new URLSearchParams({ fp: hostId.fp, nonce, poolToken, ...(ticket ? { ticket } : {}) });
+    return new WebSocket(`${baseWs}/v1/pool?${params.toString()}`, [RELAY_WS_SUBPROTOCOL], {
+      perMessageDeflate: false,
+    });
+  };
+
+  // Handle burst `open` fallback after remaining live warm sockets are consumed.
+  ctrlWs.on('message', (raw, isBinary) => {
+    if (isBinary) return;
+    const msg = JSON.parse(Buffer.from(raw).toString('utf8'));
+    if (msg.type === 'open' && typeof msg.ticket === 'string') {
+      const burstWs = openPool(msg.ticket);
+      t.after(() => burstWs.terminate());
+      burstWs.on('message', (d, bin) => {
+        if (!bin) return;
+        burstWs.send(Buffer.concat([Buffer.from('open-echo:'), Buffer.from(d)]), { binary: true, compress: false });
+      });
+    }
+  });
+
+  // Open 4 idle pool sockets (post-burst warm pool).
+  const pools = [];
+  for (let i = 0; i < 4; i += 1) {
+    const p = openPool();
+    t.after(() => p.terminate());
+    await new Promise((resolve, reject) => {
+      p.once('open', resolve);
+      p.once('error', reject);
+    });
+    pools.push(p);
+  }
+  assert.equal(relay.stats().warmSockets, 4);
+
+  // Wire echo handlers on the 2 newer live sockets.
+  for (let i = 2; i < 4; i += 1) {
+    pools[i].on('message', (d, bin) => {
+      if (!bin) return;
+      pools[i].send(Buffer.concat([Buffer.from(`warm${i}-echo:`), Buffer.from(d)]), { binary: true, compress: false });
+    });
+  }
+
+  // Host shrinks the 2 oldest idle pool sockets with 1000 "pool shrink".
+  const closedEvents = [0, 1].map((i) => new Promise((resolve) => {
+    pools[i].once('close', resolve);
+    pools[i].close(1000, 'pool shrink');
+  }));
+  await Promise.all(closedEvents);
+  assert.equal(relay.stats().warmSockets, 2);
+
+  // Subsequent 4 clients (2 warm + 2 burst open) must all echo cleanly.
+  for (let i = 0; i < 4; i += 1) {
+    const client = new WebSocket(
+      `${baseWs}/v1/stream?target=${hostId.fp}&rt=${encodeURIComponent(grantTicket)}`,
+      [RELAY_WS_SUBPROTOCOL],
+      { perMessageDeflate: false },
+    );
+    t.after(() => client.terminate());
+    await new Promise((resolve, reject) => {
+      client.once('open', resolve);
+      client.once('error', reject);
+    });
+    const echoed = await new Promise((resolve, reject) => {
+      client.once('message', (d, bin) => {
+        assert.equal(bin, true);
+        resolve(Buffer.from(d).toString('utf8'));
+      });
+      client.once('close', (code, reason) => reject(new Error(`unexpected close ${code} ${reason?.toString?.() ?? ''}`)));
+      client.once('error', reject);
+      client.send(Buffer.from(`probe-${i}`), { binary: true, compress: false });
+    });
+    assert.match(echoed, new RegExp(`:(?:probe-${i})$`));
+    client.close();
+  }
+});
