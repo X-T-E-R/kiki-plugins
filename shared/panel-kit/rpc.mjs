@@ -65,11 +65,11 @@ export function createPanelClient(options = {}) {
 
   const onMessage = (event) => {
     if (disposed || !event) return;
-    if (par && event.source && event.source !== par) return;
+    if (par && event.source !== par) return;
     const data = event.data;
     if (!data || data.channel !== channel) return;
     if (parentOrigin && typeof event.origin === 'string' && event.origin && event.origin !== parentOrigin) return;
-    if (typeof event.origin === 'string' && event.origin && event.origin !== 'null') {
+    if (!parentOrigin && data.kind === 'init' && typeof event.origin === 'string' && event.origin && event.origin !== 'null') {
       parentOrigin = event.origin;
     }
 

@@ -673,3 +673,28 @@ test('attachSandboxClipboard rejects unknown option keys and all 3 remote panels
     assert.doesNotMatch(afterKit, /\b(?:clipboardBridge|sandboxClipboard)\.hiddenInput\b/, `${rel} must use getHiddenInput() or onHiddenKeyDown`);
   }
 });
+
+test('createPanelClient pins parentOrigin only on init and rejects null event.source when parent is set', () => {
+  const listeners = [];
+  const parentObj = { postMessage() {} };
+  const winObj = {
+    parent: parentObj,
+    addEventListener(type, fn) { if (type === 'message') listeners.push(fn); },
+    removeEventListener() {},
+  };
+  const client = createPanelClient({ windowObj: winObj, parentObj, autoApplyPresentation: false });
+
+  for (const fn of listeners) {
+    fn({ source: null, origin: 'https://evil.example', data: { channel: PANEL_CHANNEL, kind: 'init' } });
+    fn({ source: parentObj, origin: 'https://preinit.example', data: { channel: PANEL_CHANNEL, kind: 'visibility', visible: false } });
+  }
+  assert.equal(client.isReady(), false);
+  assert.equal(client.getOrigin(), '');
+
+  for (const fn of listeners) {
+    fn({ source: parentObj, origin: 'https://kiki.local', data: { channel: PANEL_CHANNEL, kind: 'init' } });
+  }
+  assert.equal(client.isReady(), true);
+  assert.equal(client.getOrigin(), 'https://kiki.local');
+});
+
