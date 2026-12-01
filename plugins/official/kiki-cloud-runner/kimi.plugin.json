@@ -1,0 +1,412 @@
+{
+  "name": "kiki-cloud-runner",
+  "version": "0.1.0",
+  "description": "Dispatch, track, and safely collect cloud and web coding agent runs (Devin API v3, GitHub Copilot Cloud, OpenAI Codex Cloud CLI, and web-only operator handoff) with local SQLite idempotency and non-invasive git gates.",
+  "license": "MIT",
+  "icon": "./icon.svg",
+  "author": "Kiki",
+  "homepage": "https://github.com/X-T-E-R/kiki-plugins/tree/main/plugins/official/kiki-cloud-runner",
+  "interface": {
+    "displayName": "Kiki Cloud Runner",
+    "shortDescription": "Cloud & web coding agent orchestration with SQLite idempotency and git diff gates",
+    "developerName": "Kiki",
+    "localization": {
+      "en": {
+        "displayName": "Kiki Cloud Runner",
+        "shortDescription": "Cloud & web coding agent orchestration with SQLite idempotency and git diff gates"
+      },
+      "zh-CN": {
+        "displayName": "Kiki 云端编程运行器",
+        "shortDescription": "统一派发、追踪与安全验收云端和网页编程 Agent 任务"
+      }
+    }
+  },
+  "skills": [
+    "./skills"
+  ],
+  "x-kiki": {
+    "engines": {
+      "kiki": "^0.4.0"
+    },
+    "entry": "./entry.mjs",
+    "permissions": {
+      "fs": "outside",
+      "net": [
+        "api.devin.ai",
+        "api.github.com"
+      ],
+      "exec": [
+        "git",
+        "gh",
+        "codex"
+      ],
+      "secrets": true
+    },
+    "settings": {
+      "schemaVersion": 1,
+      "schema": {
+        "type": "object",
+        "properties": {
+          "devinApiKey": {
+            "type": "string",
+            "secret": true,
+            "title": "Devin API key",
+            "description": "Devin v3 bearer token (cog_...) used to activate the devin_api runner.",
+            "localizations": {
+              "zh-CN": {
+                "title": "Devin API 密钥",
+                "description": "用于激活 devin_api 的 Devin v3 Bearer Token（cog_...）。"
+              }
+            }
+          },
+          "devinOrgId": {
+            "type": "string",
+            "title": "Devin organization ID",
+            "description": "Devin organization identifier (org-...) paired with devinApiKey.",
+            "localizations": {
+              "zh-CN": {
+                "title": "Devin 组织 ID",
+                "description": "与 devinApiKey 配对使用的 Devin 组织 ID（org-...）。"
+              }
+            }
+          },
+          "githubToken": {
+            "type": "string",
+            "secret": true,
+            "title": "GitHub token",
+            "description": "Optional GitHub token for copilot_cloud. When empty, falls back to `gh auth token`.",
+            "localizations": {
+              "zh-CN": {
+                "title": "GitHub 令牌",
+                "description": "可选的 copilot_cloud 专用 GitHub Token；留空时自动复用 `gh auth token`。"
+              }
+            }
+          },
+          "webSeatOverrides": {
+            "type": "string",
+            "title": "Web seat overrides",
+            "description": "Optional comma-separated domain=Profile mappings (e.g. app.devin.ai=Profile 1,claude.ai=Profile 2) layered over read-only ego-profiles/site-profiles.json discovery.",
+            "localizations": {
+              "zh-CN": {
+                "title": "网页席位覆盖映射",
+                "description": "可选，逗号分隔的 domain=Profile 映射（如 app.devin.ai=Profile 1,claude.ai=Profile 2），叠加在只读 ego-profiles/site-profiles.json 发现结果之上。"
+              }
+            }
+          },
+          "defaultMaxAcu": {
+            "type": "number",
+            "default": 10,
+            "title": "Default max ACU limit",
+            "description": "Default per-session ACU cap applied to devin_api dispatches when max_acu_limit is omitted.",
+            "localizations": {
+              "zh-CN": {
+                "title": "默认最大 ACU 上限",
+                "description": "未显式传 max_acu_limit 时用于 devin_api 派单的默认单次 ACU 预算上限。"
+              }
+            }
+          },
+          "protectedPathsExtra": {
+            "type": "string",
+            "title": "Extra hard-blocked path globs",
+            "description": "Optional comma-separated glob patterns appended to the non-bypassable hard-blocked protected paths list.",
+            "localizations": {
+              "zh-CN": {
+                "title": "追加硬阻断保护路径规则",
+                "description": "可选，逗号分隔的 glob 规则，追加到永不可绕过的硬阻断敏感路径清单。"
+              }
+            }
+          }
+        }
+      }
+    },
+    "tools": [
+      {
+        "schemaVersion": 1,
+        "name": "cloud_runners",
+        "description": "Read-only inventory of built-in cloud/web coding runners, declarative capabilities, discovered Ego browser seats, cooldown holds, and tracked runs. Pass view=\"runs\" with refresh=true to reconcile active runs on demand.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "view": {
+              "type": "string",
+              "enum": [
+                "runners",
+                "runs"
+              ],
+              "default": "runners",
+              "description": "runners lists capabilities, seats and cooldowns; runs lists or reconciles tracked cloud runs."
+            },
+            "run_ids": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "maxItems": 50,
+              "description": "Optional exact run_id list to inspect when view=\"runs\"."
+            },
+            "runner": {
+              "type": "string",
+              "enum": [
+                "devin_api",
+                "copilot_cloud",
+                "codex_cloud",
+                "devin_web",
+                "codex_web",
+                "claude_web",
+                "v0",
+                "bolt",
+                "lovable",
+                "manus",
+                "trae_web"
+              ],
+              "description": "Optional runner filter."
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "pending_handoff",
+                "outcome_unknown",
+                "running",
+                "waiting_input",
+                "completed",
+                "failed",
+                "stopped"
+              ],
+              "description": "Optional run status filter when view=\"runs\"."
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20,
+              "description": "Maximum runs to return when view=\"runs\" (1..100)."
+            },
+            "refresh": {
+              "type": "boolean",
+              "default": false,
+              "description": "When view=\"runs\", reconcile in-flight runs against their remote API, CLI, or GitHub state before returning."
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        },
+        "accesses": [
+          {
+            "kind": "all"
+          }
+        ],
+        "concurrencySafe": true,
+        "disclosure": "deferred"
+      },
+      {
+        "schemaVersion": 1,
+        "name": "cloud_dispatch",
+        "description": "Idempotently dispatch a cloud or web coding task. Deduplicates across the full run lifecycle by (runner, work_key), prepares isolated branches for code mode, skips git writes for audit/prototype modes, and returns a lean operator handoff for web-only runners.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "runner": {
+              "type": "string",
+              "enum": [
+                "devin_api",
+                "copilot_cloud",
+                "codex_cloud",
+                "devin_web",
+                "codex_web",
+                "claude_web",
+                "v0",
+                "bolt",
+                "lovable",
+                "manus",
+                "trae_web"
+              ],
+              "description": "Target cloud or web runner identifier."
+            },
+            "prompt": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Task instruction compiled into a self-contained work-order brief."
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "code",
+                "audit",
+                "prototype"
+              ],
+              "description": "Execution mode: code (isolated branch + push), audit (read-only repo analysis), or prototype (no repository required). Inferred from repo and runner capabilities when omitted."
+            },
+            "work_key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Optional idempotency key unique per (runner, work_key) across all historical runs. Derived deterministically when omitted."
+            },
+            "repo": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Target GitHub repository (owner/repo) or repository identifier. Optional for prototype mode."
+            },
+            "base_ref": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Base git branch, tag, or commit SHA to anchor code or audit runs."
+            },
+            "attempts": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4,
+              "description": "Parallel attempt count (1..4) for runners supporting multi-attempt generation such as codex_cloud."
+            },
+            "account_id": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Optional explicit seat/account identifier; defaults to the first non-cooldown seat."
+            },
+            "max_acu_limit": {
+              "type": "number",
+              "minimum": 0.1,
+              "maximum": 1000,
+              "description": "Optional per-session ACU cap for runners that support budget caps (e.g. devin_api)."
+            }
+          },
+          "required": [
+            "runner",
+            "prompt"
+          ],
+          "additionalProperties": false
+        },
+        "accesses": [
+          {
+            "kind": "all"
+          }
+        ],
+        "concurrencySafe": false,
+        "disclosure": "deferred"
+      },
+      {
+        "schemaVersion": 1,
+        "name": "cloud_task",
+        "description": "Mutate a single tracked cloud run: attach operator handoff outcomes (with automatic quota_exhausted cooldown and next-seat rotation), send a follow_up message, or stop tracking/remote execution truthfully.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "attach",
+                "follow_up",
+                "stop"
+              ],
+              "description": "Control action to perform on run_id."
+            },
+            "run_id": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Tracked run identifier returned by cloud_dispatch."
+            },
+            "session_url": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Captured remote session URL for attach (idempotent on identical URL; rejects silent overwrite with a different URL)."
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "submitted",
+                "completed",
+                "quota_exhausted",
+                "login_required",
+                "failed"
+              ],
+              "description": "Observed operator outcome for action=\"attach\"."
+            },
+            "summary": {
+              "type": "string",
+              "description": "Optional concise result summary or failure note saved during attach."
+            },
+            "preview_url": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Optional live preview URL captured during prototype/web completion."
+            },
+            "artifact_paths": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "maxItems": 50,
+              "description": "Optional local file paths of exported artifacts captured during web collection."
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Follow-up instruction for action=\"follow_up\"."
+            },
+            "reset_at": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Optional ISO-8601 timestamp when a rate-limited seat resets (used with outcome=\"quota_exhausted\")."
+            },
+            "account_id": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Optional seat/account identifier associated with the attach outcome."
+            }
+          },
+          "required": [
+            "action",
+            "run_id"
+          ],
+          "additionalProperties": false
+        },
+        "accesses": [
+          {
+            "kind": "all"
+          }
+        ],
+        "concurrencySafe": false,
+        "disclosure": "deferred"
+      },
+      {
+        "schemaVersion": 1,
+        "name": "cloud_collect",
+        "description": "Non-invasively collect and inspect cloud run outputs with static gates. Code mode fetches to refs/kiki-cloud/<run_id> or saves codex cloud diff patches, enforces two-tier protected paths and patch radius budgets, and checks conflicts via git merge-tree without touching the working tree. Audit and prototype modes return archived summaries/artifacts with secret-leak scanning.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "run_id": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Tracked run identifier to collect."
+            },
+            "attempt": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4,
+              "description": "Optional attempt index (1..4) for multi-attempt runners such as codex_cloud."
+            },
+            "allow_protected": {
+              "type": "boolean",
+              "default": false,
+              "description": "Explicitly allow soft-warning protected paths (workflows, lockfiles, AGENTS.md). Never bypasses hard-blocked secret/key paths."
+            }
+          },
+          "required": [
+            "run_id"
+          ],
+          "additionalProperties": false
+        },
+        "accesses": [
+          {
+            "kind": "all"
+          }
+        ],
+        "concurrencySafe": true,
+        "disclosure": "deferred"
+      }
+    ]
+  }
+}

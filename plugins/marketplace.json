@@ -632,6 +632,40 @@
       }
     },
     {
+      "id": "kiki-cloud-runner",
+      "tier": "official",
+      "displayName": "Kiki Cloud Runner",
+      "version": "0.1.0",
+      "description": "Dispatch, track, and safely collect cloud and web coding agent runs (Devin API v3, GitHub Copilot Cloud, OpenAI Codex Cloud CLI, and web-only operator handoff) with local SQLite idempotency and non-invasive git gates.",
+      "keywords": [
+        "cloud-runner",
+        "devin",
+        "copilot",
+        "codex",
+        "operator",
+        "git",
+        "agents"
+      ],
+      "author": "Kiki",
+      "license": "MIT",
+      "source": "./official/kiki-cloud-runner",
+      "homepage": "https://github.com/X-T-E-R/kiki-plugins/tree/main/plugins/official/kiki-cloud-runner",
+      "localizations": {
+        "zh": {
+          "description": "统一派发、追踪并安全验收云端与网页编程 Agent 任务（Devin API v3、GitHub Copilot Cloud、Codex Cloud CLI 与网页 operator 协作），内置 SQLite 幂等账本与非侵入 git 门禁。",
+          "keywords": [
+            "云端编程",
+            "云端运行器",
+            "devin",
+            "copilot",
+            "codex",
+            "operator",
+            "git"
+          ]
+        }
+      }
+    },
+    {
       "id": "kimi-datasource",
       "tier": "official",
       "displayName": "Kimi Datasource",
