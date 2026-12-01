@@ -22,6 +22,7 @@
     "esbuild": "0.25.12",
     "iconv-lite": "0.7.3",
     "semver": "7.7.4",
+    "tar-stream": "^3.3.0",
     "typescript": "6.0.2",
     "yauzl": "3.3.0",
     "yazl": "3.3.1",

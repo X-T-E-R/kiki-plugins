@@ -1,187 +1,349 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { hash } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { gzipSync } from 'node:zlib';
+import tarStream from 'tar-stream';
+import yazl from 'yazl';
+import {
+  DEFAULT_BLOCKED_TOKEN_HASHES,
+  createRedlineScanner,
+  listRepoScanTargets,
+} from './lib/redline-scanner.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
-const OFFICIAL_DIR = path.join(REPO_ROOT, 'plugins', 'official');
 const MARKETPLACE_PATH = path.join(REPO_ROOT, 'plugins', 'marketplace.json');
-const README_PATH = path.join(REPO_ROOT, 'README.md');
 
-// Skip opaque compressed media/font/archive assets; executables and native
-// libraries (.exe, .dll, .so, .dylib, .node, .wasm, .bin) are raw-byte scanned.
-const SKIP_CONTENT_EXTENSIONS = new Set([
-  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp',
-  '.woff', '.woff2', '.ttf', '.otf', '.eot',
-  '.zip', '.tgz', '.gz', '.tar', '.xz', '.pdf', '.mp4', '.webm', '.mp3', '.wav',
-]);
-
-const RAW_BINARY_EXTENSIONS = new Set([
-  '.exe', '.dll', '.so', '.dylib', '.node', '.wasm', '.bin',
-]);
-
-// SHA-256 digests of lowercase blocked public-catalog identifiers (private plugins,
-// internal domains, and operator handles) stored without plaintext exposure.
-const BLOCKED_TOKEN_HASHES = new Set([
-  '6cfb41222b43ae6425be793984f030faf5ab69d8c4abb1af7782f248c60fed6c',
-  'd9a7099960f3a265f01ce1bfe5781aa2bd80f5e75d0df75ca4dc0fd05be8c073',
-  '32817064d33edde915bf079f7ac45509e91283b0a0e492c52c9f9df267658df3',
-  '0c58f800eb2d80a21cba83c2a08ae936d8642ead3f75ffcece6a9593af8231bc',
-  '0054f6e674de6a02043e5dc832e03257ac2aca0e90aa4331aebf715f6de53383',
-  '2b61e4e6824b9ca05ef72bf274e3c692a77ce8184a78b9b946ba6d7e1603188e',
-  '70f56525e5e2fab7265a644d3a52cc0ce23c123784a11ad6ea760e127d45a525',
-  '9359a0bf0982de21e49dbbc74a7ef5a65137c2c4e0005ee42831bf65d9104353',
-]);
-
-const PLACEHOLDER_USERNAMES = new Set([
-  'public', 'default', 'administrator', 'runner', 'runneradmin', 'user', 'users',
-  'alice', 'bob', 'carol', 'dave', 'dev', 'developer', 'test', 'tester', 'example',
-  'foo', 'bar', 'someone', 'me', 'my', 'name', 'you', 'yourname', 'username',
-  'owner', 'admin', 'demo', 'jane', 'john', 'kiki', 'guest', 'shared', 'ci',
-  'build', 'builder', 'app', 'fixture', 'private', 'home', 'target', 'local',
-]);
-
-const TOKEN_RUN_RE = /[A-Za-z0-9][A-Za-z0-9._-]{2,127}/g;
-const WINDOWS_USER_PATH_RE = /\b[A-Za-z]:[/\\]Users[/\\]([A-Za-z0-9._-]{2,})[/\\]/g;
-const MACOS_USER_PATH_RE = /(?:^|[\s"'`(])\/Users\/([A-Za-z0-9._-]{2,})\//g;
-const PRIVATE_LAN_IP_RE = /\b192\.168\.(?!0\.\d{1,3}\b|1\.\d{1,3}\b|255\.255\b)\d{1,3}\.\d{1,3}\b/g;
-const CGNAT_IP_RE = /\b100\.(?!64\.0\.0\b|127\.255\.255\b)(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b/g;
-
-const digestCache = new Map();
-function sha256Lower(token) {
-  let digest = digestCache.get(token);
-  if (digest === undefined) {
-    digest = hash('sha256', token);
-    if (digestCache.size < 100_000) digestCache.set(token, digest);
-  }
-  return digest;
+function buildTarBuffer(entries) {
+  return new Promise((resolve, reject) => {
+    const pack = tarStream.pack();
+    const chunks = [];
+    pack.on('data', (chunk) => chunks.push(chunk));
+    pack.on('error', reject);
+    pack.on('end', () => resolve(Buffer.concat(chunks)));
+    (async () => {
+      for (const { name, content = '', header = {} } of entries) {
+        const data = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
+        await new Promise((res, rej) => {
+          pack.entry({ name, size: data.length, ...header }, data, (err) => (err ? rej(err) : res()));
+        });
+      }
+      pack.finalize();
+    })().catch(reject);
+  });
 }
 
-function findBlockedHashHit(text) {
-  TOKEN_RUN_RE.lastIndex = 0;
-  let match;
-  while ((match = TOKEN_RUN_RE.exec(text)) !== null) {
-    const lower = match[0].toLowerCase();
-    const candidates = new Set([lower]);
-    if (lower.includes('.')) {
-      const dotParts = lower.split('.').filter(Boolean);
-      for (let i = 0; i < dotParts.length; i += 1) {
-        if (dotParts[i].length >= 3) candidates.add(dotParts[i]);
-        if (i + 1 < dotParts.length) candidates.add(`${dotParts[i]}.${dotParts[i + 1]}`);
-      }
-    }
-    if (lower.includes('_')) {
-      for (const part of lower.split('_')) {
-        if (part.length >= 3) candidates.add(part);
-      }
-    }
-    for (const candidate of candidates) {
-      const digest = sha256Lower(candidate);
-      if (BLOCKED_TOKEN_HASHES.has(digest)) {
-        return { index: match.index, digestPrefix: digest.slice(0, 12) };
-      }
-    }
+function addGzipHeaderFields(gzBuf, { fname, fcomment }) {
+  const extras = [];
+  let flags = gzBuf[3];
+  if (fname) {
+    flags |= 0x08;
+    extras.push(Buffer.from(`${fname}\0`, 'latin1'));
   }
-  return null;
-}
-
-function findStructuralViolations(text, { checkIps }) {
-  const hits = [];
-  for (const [label, re] of [
-    ['non-placeholder Windows user path', WINDOWS_USER_PATH_RE],
-    ['non-placeholder macOS user path', MACOS_USER_PATH_RE],
-  ]) {
-    re.lastIndex = 0;
-    let match;
-    while ((match = re.exec(text)) !== null) {
-      if (!PLACEHOLDER_USERNAMES.has(match[1].toLowerCase())) {
-        hits.push(`${label} at offset ${match.index}`);
-        break;
-      }
-    }
+  if (fcomment) {
+    flags |= 0x10;
+    extras.push(Buffer.from(`${fcomment}\0`, 'latin1'));
   }
-  if (checkIps) {
-    for (const [label, re] of [
-      ['non-placeholder private LAN IP', PRIVATE_LAN_IP_RE],
-      ['CGNAT/Tailscale IP', CGNAT_IP_RE],
-    ]) {
-      re.lastIndex = 0;
-      const match = re.exec(text);
-      if (match) hits.push(`${label} at offset ${match.index}`);
-    }
-  }
-  return hits;
-}
-
-function isIpCheckExempt(rel) {
-  return /(?:^|\/)test\/|\.(?:test|spec)\.[cm]?[jt]s$|(?:^|\/)vendor\//i.test(rel);
-}
-
-async function walkFiles(dir) {
-  const out = [];
-  const entries = await readdir(dir, { withFileTypes: true });
-  for (const entry of entries) {
-    if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === '.tmp') continue;
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...await walkFiles(full));
-    else if (entry.isFile()) out.push(full);
-  }
+  const out = Buffer.concat([gzBuf.subarray(0, 10), ...extras, gzBuf.subarray(10)]);
+  out[3] = flags;
   return out;
 }
 
+function buildZipBuffer(entries) {
+  return new Promise((resolve, reject) => {
+    const zip = new yazl.ZipFile();
+    for (const { name, content } of entries) {
+      const data = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
+      zip.addBuffer(data, name);
+    }
+    const chunks = [];
+    zip.outputStream.on('data', (chunk) => chunks.push(chunk));
+    zip.outputStream.on('error', reject);
+    zip.outputStream.on('end', () => resolve(Buffer.concat(chunks)));
+    zip.end();
+  });
+}
+
 test('public marketplace catalog excludes blocked identifiers and local host traces', async () => {
+  const scanner = createRedlineScanner({ blockedHashes: DEFAULT_BLOCKED_TOKEN_HASHES });
   const raw = await readFile(MARKETPLACE_PATH, 'utf8');
   const catalog = JSON.parse(raw);
   assert.ok(Array.isArray(catalog.plugins) && catalog.plugins.length > 0, 'marketplace.json must list plugins');
 
   for (const entry of catalog.plugins) {
-    const idHit = findBlockedHashHit(String(entry.id ?? ''));
+    const idHit = scanner.findBlockedHashHit(String(entry.id ?? ''));
     assert.equal(idHit, null, `marketplace entry id matched blocked digest ${idHit?.digestPrefix}`);
-    const srcHit = findBlockedHashHit(String(entry.source ?? ''));
+    const srcHit = scanner.findBlockedHashHit(String(entry.source ?? ''));
     assert.equal(srcHit, null, `marketplace entry source matched blocked digest ${srcHit?.digestPrefix}`);
   }
 
-  const rawHit = findBlockedHashHit(raw);
+  const rawHit = scanner.findBlockedHashHit(raw);
   assert.equal(rawHit, null, `plugins/marketplace.json matched blocked digest ${rawHit?.digestPrefix}`);
-  assert.deepEqual(findStructuralViolations(raw, { checkIps: true }), []);
+  assert.deepEqual(scanner.findStructuralViolations(raw, { checkIps: true }), []);
 });
 
-test('plugins/official (including compiled binaries) and root README pass zero-plaintext redline and structural scans', async () => {
-  const files = [...await walkFiles(OFFICIAL_DIR), README_PATH];
-  const violations = [];
+test('all tracked repository files (including binaries, archives, and release outputs) pass zero-plaintext redline and structural scans', async () => {
+  const scanner = createRedlineScanner({ blockedHashes: DEFAULT_BLOCKED_TOKEN_HASHES });
+  const targets = await listRepoScanTargets(REPO_ROOT);
+  assert.ok(targets.length > 100, `expected full tracked repository inventory, got ${targets.length} files`);
+  assert.ok(targets.includes('README.md'), 'root README.md must be in scan targets');
+  assert.ok(targets.includes('plugins/marketplace.json'), 'plugins/marketplace.json must be in scan targets');
 
-  for (const file of files) {
-    const rel = path.relative(REPO_ROOT, file).split(path.sep).join('/');
-    const ext = path.extname(file).toLowerCase();
-    const pathHit = findBlockedHashHit(rel);
-    if (pathHit) violations.push(`${rel} (path matched blocked digest ${pathHit.digestPrefix})`);
-    if (SKIP_CONTENT_EXTENSIONS.has(ext)) continue;
+  const violations = await scanner.scanRepoFiles(REPO_ROOT, targets);
+  assert.deepEqual(violations, [], `Public redline violations found:\n${violations.join('\n')}`);
+});
 
-    if (RAW_BINARY_EXTENSIONS.has(ext)) {
-      const buf = await readFile(file);
-      for (const encoding of ['latin1', 'utf16le']) {
-        const decoded = buf.toString(encoding);
-        const hit = findBlockedHashHit(decoded);
-        if (hit) violations.push(`${rel}@${encoding}:${hit.index} (blocked digest ${hit.digestPrefix})`);
-        for (const issue of findStructuralViolations(decoded, { checkIps: false })) {
-          violations.push(`${rel}@${encoding} (${issue})`);
-        }
-      }
-      continue;
-    }
+test('unit: detects odd-offset UTF-16LE build paths and IPs inside binary buffers', async () => {
+  const scanner = createRedlineScanner({ blockedHashes: new Set() });
+  const syntheticWinPath = ['C:', 'Users', 'syntheticacct', '.cargo', 'registry', 'src', 'lib.rs'].join('\\');
+  const oddAlignedPathBuf = Buffer.concat([
+    Buffer.from([0x4d, 0x5a, 0x90]),
+    Buffer.from(syntheticWinPath, 'utf16le'),
+    Buffer.from([0x00, 0x00]),
+  ]);
 
-    const text = await readFile(file, 'utf8');
-    const lines = text.split(/\r?\n/);
-    const checkIps = !isIpCheckExempt(rel);
-    for (let i = 0; i < lines.length; i += 1) {
-      const hit = findBlockedHashHit(lines[i]);
-      if (hit) violations.push(`${rel}:${i + 1} (blocked digest ${hit.digestPrefix})`);
-      for (const issue of findStructuralViolations(lines[i], { checkIps })) {
-        violations.push(`${rel}:${i + 1} (${issue})`);
-      }
-    }
+  const pathHits = await scanner.scanBuffer('fixture/sample.exe', oddAlignedPathBuf, { checkIps: true });
+  assert.ok(
+    pathHits.some((msg) => msg.includes('@utf16le@1') && msg.includes('non-placeholder Windows user path')),
+    `expected odd-offset UTF-16LE Windows path violation, got: ${JSON.stringify(pathHits)}`,
+  );
+
+  const syntheticCgnat = ['100', '99', '42', '7'].join('.');
+  const syntheticLan = ['192', '168', '0', '1'].join('.');
+  const ipBinaryBuf = Buffer.concat([
+    Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x00]),
+    Buffer.from(`https://${syntheticCgnat}:8443/`, 'utf16le'),
+    Buffer.from(`\0http://${syntheticLan}:8080/\0`, 'latin1'),
+  ]);
+
+  const ipHits = await scanner.scanBuffer('fixture/sample.bin', ipBinaryBuf, { checkIps: true });
+  assert.ok(
+    ipHits.some((msg) => msg.includes('@utf16le@1') && msg.includes('CGNAT/Tailscale IP')),
+    `expected odd-offset UTF-16LE CGNAT IP violation, got: ${JSON.stringify(ipHits)}`,
+  );
+  assert.ok(
+    ipHits.some((msg) => msg.includes('@latin1') && msg.includes('non-placeholder private LAN IP')),
+    `expected ASCII private LAN IP violation (including 192.168.0.1) in binary, got: ${JSON.stringify(ipHits)}`,
+  );
+});
+
+test('unit: detects subdomains and multi-label domain suffixes via injected SHA-256 digests', () => {
+  const blockedDomain = 'synthetic-secret-host.internal';
+  const blockedMultiLabel = 'corp.synthetic-zone.co.uk';
+  const scanner = createRedlineScanner({
+    blockedHashes: new Set([
+      hash('sha256', blockedDomain),
+      hash('sha256', blockedMultiLabel),
+    ]),
+  });
+
+  for (const sample of [
+    `https://api.${blockedDomain}/v1/health`,
+    `endpoint = v2.edge.${blockedDomain}.`,
+    `UPPERCASE: API.${blockedDomain.toUpperCase()}`,
+    `https://gateway.${blockedMultiLabel}:443/rpc`,
+    `archive_${blockedDomain}_backup.json`,
+  ]) {
+    const hit = scanner.findBlockedHashHit(sample);
+    assert.notEqual(hit, null, `expected blocked domain suffix hit for: ${sample}`);
   }
 
-  assert.deepEqual(violations, [], `Public redline violations found:\n${violations.join('\n')}`);
+  assert.equal(scanner.findBlockedHashHit('https://api.example.com/v1/health'), null);
+});
+
+test('unit: unpacks .tgz and .zip archives in memory and scans inner payloads and filenames', async () => {
+  const blockedToken = 'synthetic-secret-host.internal';
+  const scanner = createRedlineScanner({
+    blockedHashes: new Set([hash('sha256', blockedToken)]),
+  });
+
+  const tgzPayload = gzipSync(await buildTarBuffer([
+    { name: 'package/index.mjs', content: `export const url = "https://api.${blockedToken}/ping";\n` },
+  ]));
+  const tgzHits = await scanner.scanBuffer('vendor/sample.tgz', tgzPayload, { checkIps: true });
+  assert.ok(
+    tgzHits.some((msg) => msg.includes('vendor/sample.tgz!/package/index.mjs') && msg.includes('blocked digest')),
+    `expected .tgz inner payload violation, got: ${JSON.stringify(tgzHits)}`,
+  );
+
+  const tgzFilename = gzipSync(await buildTarBuffer([
+    { name: `package/config-${blockedToken}.txt`, content: 'clean body\n' },
+  ]));
+  const tgzNameHits = await scanner.scanBuffer('vendor/names.tar.gz', tgzFilename, { checkIps: true });
+  assert.ok(
+    tgzNameHits.some((msg) => msg.includes('member path matched blocked digest')),
+    `expected .tar.gz member filename violation, got: ${JSON.stringify(tgzNameHits)}`,
+  );
+
+  const zipPayload = await buildZipBuffer([
+    { name: 'plugin/config.json', content: JSON.stringify({ host: `svc.${blockedToken}` }) },
+  ]);
+  const zipHits = await scanner.scanBuffer('dist/sample.zip', zipPayload, { checkIps: true });
+  assert.ok(
+    zipHits.some((msg) => msg.includes('dist/sample.zip!/plugin/config.json') && msg.includes('blocked digest')),
+    `expected .zip inner payload violation, got: ${JSON.stringify(zipHits)}`,
+  );
+
+  const zipName = await buildZipBuffer([
+    { name: `nested/${blockedToken}/readme.txt`, content: 'ok\n' },
+  ]);
+  const zipNameHits = await scanner.scanBuffer('dist/names.zip', zipName, { checkIps: true });
+  assert.ok(
+    zipNameHits.some((msg) => msg.includes('member path matched blocked digest')),
+    `expected .zip member filename violation, got: ${JSON.stringify(zipNameHits)}`,
+  );
+});
+
+test('unit: fails closed on decompression bombs and multi-member gzip entry budgets', async () => {
+  const scanner = createRedlineScanner({
+    blockedHashes: new Set(),
+    limits: { maxEntryBytes: 4096, maxTotalBytes: 8192, maxArchiveEntries: 3 },
+  });
+
+  const bombPayload = Buffer.alloc(64 * 1024, 0x41);
+  const tgzBomb = gzipSync(await buildTarBuffer([{ name: 'bomb.txt', content: bombPayload }]));
+  const tgzHits = await scanner.scanBuffer('fixture/bomb.tgz', tgzBomb, { checkIps: true });
+  assert.ok(
+    tgzHits.some((msg) => msg.includes('archive unpack failed')),
+    `expected .tgz bomb rejection, got: ${JSON.stringify(tgzHits)}`,
+  );
+
+  const zipBomb = await buildZipBuffer([{ name: 'bomb.txt', content: bombPayload }]);
+  const zipHits = await scanner.scanBuffer('fixture/bomb.zip', zipBomb, { checkIps: true });
+  assert.ok(
+    zipHits.some((msg) => msg.includes('archive unpack failed')),
+    `expected .zip bomb rejection, got: ${JSON.stringify(zipHits)}`,
+  );
+
+  const m = gzipSync(Buffer.from('ok'));
+  const fourMembers = Buffer.concat([m, m, m, m]);
+  const memberLimitHits = await scanner.scanBuffer('fixture/many.gz', fourMembers, { checkIps: true });
+  assert.ok(
+    memberLimitHits.some((msg) => msg.includes('Archive entry count exceeds shared limit')),
+    `expected multi-member gzip entry limit rejection, got: ${JSON.stringify(memberLimitHits)}`,
+  );
+});
+
+test('unit: handles PAX headers, concatenated multi-member gzip Latin-1 metadata, and disguised media extensions', async () => {
+  const blockedToken = 'synthetic-secret-host.internal';
+  const scanner = createRedlineScanner({
+    blockedHashes: new Set([hash('sha256', blockedToken)]),
+  });
+
+  const secretBody = `endpoint=https://api.${blockedToken}/v1\n`;
+  const longPaxPath = `${'nested/'.repeat(20)}payload.txt`;
+  const paxTar = await buildTarBuffer([
+    { name: longPaxPath, content: secretBody, header: { type: 'contiguous-file', pax: { comment: 'pax-test' } } },
+  ]);
+  const paxHits = await scanner.scanBuffer('fixture/pax.tar', paxTar, { checkIps: true });
+  assert.ok(
+    paxHits.some((msg) => msg.includes(`fixture/pax.tar!/${longPaxPath}`) && msg.includes('blocked digest')),
+    `expected PAX + contiguous-file TAR violation, got: ${JSON.stringify(paxHits)}`,
+  );
+
+  const truncatedTar = paxTar.subarray(0, 600);
+  const truncHits = await scanner.scanBuffer('fixture/truncated.tar', truncatedTar, { checkIps: true });
+  assert.ok(
+    truncHits.some((msg) => msg.includes('archive unpack failed')),
+    `expected truncated TAR fail-closed violation, got: ${JSON.stringify(truncHits)}`,
+  );
+
+  // Concatenated 2-member gzip where member #1 is clean and member #2 carries Latin-1 FNAME + FCOMMENT leaks.
+  const member1 = addGzipHeaderFields(gzipSync(Buffer.from('clean-1\n', 'utf8')), { fname: 'clean.log' });
+  const member2 = addGzipHeaderFields(gzipSync(Buffer.from('clean-2\n', 'utf8')), {
+    fname: `\xe9-${blockedToken}.log`,
+    fcomment: `host=${blockedToken}`,
+  });
+  const concatGz = Buffer.concat([member1, member2]);
+  const gzHits = await scanner.scanBuffer('fixture/concat.gz', concatGz, { checkIps: true });
+  assert.ok(
+    gzHits.some((msg) => msg.includes('gzip FNAME matched blocked digest')),
+    `expected 2nd gzip member FNAME violation, got: ${JSON.stringify(gzHits)}`,
+  );
+  assert.ok(
+    gzHits.some((msg) => msg.includes('gzip FCOMMENT matched blocked digest')),
+    `expected 2nd gzip member FCOMMENT violation, got: ${JSON.stringify(gzHits)}`,
+  );
+
+  const disguisedZip = await buildZipBuffer([
+    { name: 'hidden.txt', content: `https://sub.${blockedToken}/` },
+  ]);
+  const polyglotHits = await scanner.scanBuffer('assets/icon.png', disguisedZip, { checkIps: true });
+  assert.ok(
+    polyglotHits.some((msg) => msg.includes('assets/icon.png!/hidden.txt') && msg.includes('blocked digest')),
+    `expected disguised .png ZIP violation, got: ${JSON.stringify(polyglotHits)}`,
+  );
+});
+
+test('unit: detects NFD combining-mark and quoted space-containing paths plus 192.168.0.1/1.1 IPs', () => {
+  const scanner = createRedlineScanner({ blockedHashes: new Set() });
+
+  const nfdUser = 'mu\u0308ller'; // NFD decomposed combining diaeresis (\p{M})
+  const badPaths = [
+    ['C:', 'Users', 'syntheticacct', '.cargo', 'config.toml'].join('\\\\'),
+    ['C:', 'Users', 'Synthetic Dev', 'AppData', 'Local'].join('\\'),
+    `"${['C:', 'Users', 'Synthetic Dev'].join('\\')}"`,
+    `"${['C:', 'Users', '开发者'].join('\\')}"`,
+    ['', 'Users', nfdUser, 'workspace', 'main.ts'].join('/'),
+    `HOME=${['', 'home', nfdUser].join('/')}`,
+  ];
+  for (const sample of badPaths) {
+    const hits = scanner.findStructuralViolations(sample, { checkIps: false });
+    assert.ok(hits.length > 0, `expected path violation for: ${sample}`);
+  }
+
+  const allowedSamples = [
+    ['C:', 'Users', '<name>', '.config'].join('\\'),
+    ['C:', 'Users', 'alice', 'projects'].join('\\'),
+    ['C:', 'Users', 'runner', 'work'].join('\\'),
+    ['', 'home', 'ubuntu', 'app'].join('/'),
+    ['', 'Users', 'user', 'docs'].join('/'),
+  ];
+  for (const sample of allowedSamples) {
+    const hits = scanner.findStructuralViolations(sample, { checkIps: false });
+    assert.deepEqual(hits, [], `expected placeholder path to pass: ${sample}`);
+  }
+
+  for (const ip of [
+    ['100', '99', '42', '7'].join('.'),
+    ['100', '64', '0', '1'].join('.'),
+    ['192', '168', '0', '1'].join('.'),
+    ['192', '168', '1', '1'].join('.'),
+    ['192', '168', '1', '42'].join('.'),
+  ]) {
+    const hits = scanner.findStructuralViolations(`Endpoint ${ip}.`, { checkIps: true });
+    assert.ok(hits.length > 0, `expected IP violation for: ${ip}`);
+  }
+
+  assert.deepEqual(
+    scanner.findStructuralViolations(`OID 1.2.${['100', '99', '42', '7'].join('.')} and subnet 192.168.0.0/16`, { checkIps: true }),
+    [],
+  );
+});
+
+test('unit: listRepoScanTargets includes optional release output archives when present', async () => {
+  await mkdir(path.join(REPO_ROOT, '.tmp'), { recursive: true });
+  const tempReleaseDir = await mkdtemp(path.join(REPO_ROOT, '.tmp', 'redline-release-'));
+  try {
+    const blockedToken = 'synthetic-release-leak.internal';
+    const zipBuf = await buildZipBuffer([
+      { name: 'plugin/entry.mjs', content: `export const host = "edge.${blockedToken}";\n` },
+    ]);
+    const relDir = path.relative(REPO_ROOT, tempReleaseDir).split(path.sep).join('/');
+    const zipRel = `${relDir}/plugin-0.1.0.zip`;
+    await writeFile(path.join(REPO_ROOT, zipRel), zipBuf);
+
+    const targets = await listRepoScanTargets(REPO_ROOT, { releaseDirs: [relDir] });
+    assert.ok(targets.includes(zipRel), `expected release output ${zipRel} in scan targets`);
+
+    const scanner = createRedlineScanner({ blockedHashes: new Set([hash('sha256', blockedToken)]) });
+    const violations = await scanner.scanRepoFiles(REPO_ROOT, [zipRel]);
+    assert.ok(
+      violations.some((msg) => msg.includes(`${zipRel}!/plugin/entry.mjs`) && msg.includes('blocked digest')),
+      `expected release ZIP inner violation, got: ${JSON.stringify(violations)}`,
+    );
+  } finally {
+    await rm(tempReleaseDir, { recursive: true, force: true });
+  }
 });

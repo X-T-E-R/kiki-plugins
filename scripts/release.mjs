@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { pack } from './pack.mjs';
 import { retainHistoricalIcons } from './historical-icons.mjs';
+import { createRedlineScanner, listRepoScanTargets } from '../test/lib/redline-scanner.mjs';
 const repo='X-T-E-R/kiki-plugins';
 const tag=process.env.RELEASE_TAG,revision=process.env.GITHUB_SHA;
 if(!tag||!revision||! /^[a-f0-9]{40}$/.test(revision))throw new Error('RELEASE_TAG and exact GITHUB_SHA are required');
@@ -21,6 +22,8 @@ if(latest){
 }
 const result=await pack({tag,revision,previous});
 const historicalIcons=await retainHistoricalIcons(previous,'dist',bytes);
+const redlineViolations=await createRedlineScanner().scanRepoFiles(resolve('.'),await listRepoScanTargets(resolve('.')));
+if(redlineViolations.length>0)throw new Error('Refusing release due to redline violations:\n'+redlineViolations.join('\n'));
 let release=findRelease();
 if(release&&!release.draft){
  const remote=JSON.parse(await bytes(release.assets.find(a=>a.name==='marketplace.json')?.browser_download_url));
