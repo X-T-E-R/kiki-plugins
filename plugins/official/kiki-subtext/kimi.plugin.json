@@ -1,0 +1,599 @@
+{
+  "name": "kiki-subtext",
+  "version": "0.1.0",
+  "description": "Subtext Decision Inbox plugin for Kiki: queue human decisions (architecture trade-offs, release switches, irreversible choices, A/B picks) into Subtext from any thread, and approve plans, PRs, alerts, and local branch gates inside Kiki.",
+  "author": "Kiki",
+  "license": "MIT",
+  "homepage": "https://github.com/X-T-E-R/kiki-plugins/tree/main/plugins/official/kiki-subtext",
+  "icon": "./icon.svg",
+  "systemPrompt": "Whenever work hits a genuine human decision — an architecture trade-off, release or promotion switch, costly or irreversible action, A/B design choice, or deferred product call — file it into Subtext via `subtext_queue_decision` with crisp options, a clear recommendation, and current context so it never gets buried across threads. Use `subtext_inbox` to check pending decisions and held local branch gates. Users can review and decide all pending items in one click via `/subtext` or the Subtext toolbar button.",
+  "interface": {
+    "displayName": "Subtext Decision Inbox",
+    "shortDescription": "Queue human decisions into Subtext and decide plans, PRs, A/B picks, and branch gates inside Kiki",
+    "developerName": "Kiki",
+    "localization": {
+      "en": {
+        "displayName": "Subtext Decision Inbox",
+        "shortDescription": "Queue human decisions into Subtext and decide plans, PRs, A/B picks, and branch gates inside Kiki"
+      },
+      "zh-CN": {
+        "displayName": "Subtext · 待拍板",
+        "shortDescription": "跨线程沉淀待人类拍板的决策，并在 Kiki 内一键审批方案、PR/A-B、提醒与本地分支门禁"
+      }
+    }
+  },
+  "x-kiki": {
+    "engines": {
+      "kiki": "^0.4.3"
+    },
+    "entry": "./entry.mjs",
+    "permissions": {
+      "fs": "outside",
+      "net": [
+        "*"
+      ],
+      "exec": [
+        "subtext",
+        "node"
+      ],
+      "uiPanel": true
+    },
+    "panels": [
+      {
+        "schemaVersion": 1,
+        "id": "inbox",
+        "label": "Subtext",
+        "slot": "workspace",
+        "path": "./panel.html"
+      }
+    ],
+    "settings": {
+      "schemaVersion": 1,
+      "schema": {
+        "type": "object",
+        "properties": {
+          "defaultProfile": {
+            "type": "string",
+            "title": "Default Subtext Profile",
+            "description": "Optional named profile from ~/.config/nb-hub/credentials.json. Leave blank to auto-route by workspace path or use the store default.",
+            "default": "",
+            "localizations": {
+              "zh-CN": {
+                "title": "默认 Subtext 配置档",
+                "description": "可选：指定 ~/.config/nb-hub/credentials.json 中的配置档名称；留空则按当前工作区路径自动路由或使用默认配置档。"
+              }
+            }
+          },
+          "baseUrl": {
+            "type": "string",
+            "title": "Subtext Server URL Override",
+            "description": "Optional Subtext / nb-hub server base URL (e.g. https://hub.example.com). Paired with matching stored credentials or NB_HUB_KEY.",
+            "default": "",
+            "localizations": {
+              "zh-CN": {
+                "title": "Subtext 服务地址覆盖",
+                "description": "可选：覆盖 Subtext / nb-hub 服务基地址（如 https://hub.example.com），自动匹配对应凭据或 NB_HUB_KEY。"
+              }
+            }
+          },
+          "defaultScope": {
+            "type": "string",
+            "title": "Default Inbox Scope",
+            "description": "Default visibility scope for Decision Inbox queries (mine or all).",
+            "default": "mine",
+            "enum": [
+              "mine",
+              "all"
+            ],
+            "localizations": {
+              "zh-CN": {
+                "title": "默认待拍板视图范围",
+                "description": "待拍板列表默认显示范围：仅与我相关（mine）或全部可见（all）。"
+              }
+            }
+          },
+          "subtextHome": {
+            "type": "string",
+            "title": "Local Subtext Home",
+            "description": "Optional override for local Subtext state directory containing state/branches.json (defaults to SUBTEXT_HOME or ~/.agents/subtext).",
+            "default": "",
+            "localizations": {
+              "zh-CN": {
+                "title": "本地 Subtext 状态目录",
+                "description": "可选：覆盖本地 Subtext 目录（含 state/branches.json），默认读取 SUBTEXT_HOME 或 ~/.agents/subtext。"
+              }
+            }
+          }
+        }
+      }
+    },
+    "tools": [
+      {
+        "schemaVersion": 1,
+        "name": "subtext_queue_decision",
+        "description": "File a decision that requires human sign-off (architecture trade-off, release/promotion switch, irreversible or costly choice, A/B design pick, or deferred product call) into Subtext so it appears immediately in the Decision Inbox and never gets lost in chat history. Creates an open item (or attaches a new plan version to an existing item_id) and submits a versioned awaiting_approval plan.",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "title",
+            "problem_summary"
+          ],
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500,
+              "description": "Concise decision title shown in the Subtext Decision Inbox."
+            },
+            "problem_summary": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000,
+              "description": "Decision context, constraints, and what needs to be decided."
+            },
+            "options": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 5,
+              "description": "Structured candidate options (2-5 recommended) with clear trade-offs.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "label",
+                  "summary"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120,
+                    "description": "Short option label (e.g. Option A: SQLite WAL)."
+                  },
+                  "summary": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 800,
+                    "description": "Key behavior, pros/cons, or cost of this option."
+                  },
+                  "recommended": {
+                    "type": "boolean",
+                    "description": "Mark true on the recommended default option."
+                  }
+                }
+              }
+            },
+            "recommendation": {
+              "type": "string",
+              "maxLength": 2000,
+              "description": "Recommended choice and concise rationale."
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "todo",
+                "follow",
+                "signal"
+              ],
+              "default": "todo",
+              "description": "Item kind when creating a new Subtext item (default: todo)."
+            },
+            "priority": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4,
+              "default": 2,
+              "description": "Priority 1 (urgent) through 4 (low); default 2 (high/normal)."
+            },
+            "item_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "description": "Optional existing Subtext item ID (e.g. T-42) to attach a new plan version instead of creating a new item."
+            },
+            "proposed_files": {
+              "type": "array",
+              "maxItems": 200,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500
+              },
+              "description": "Optional list of files affected by this decision or plan."
+            },
+            "interaction_delta": {
+              "type": "string",
+              "maxLength": 10000,
+              "description": "Optional UX or behavioral delta introduced by the proposed plan."
+            },
+            "verification_plan": {
+              "type": "string",
+              "maxLength": 10000,
+              "description": "Optional verification steps once approved."
+            },
+            "target_repo": {
+              "type": "string",
+              "maxLength": 200,
+              "description": "Optional target repository slug (e.g. owner/repo)."
+            },
+            "project": {
+              "type": "string",
+              "maxLength": 120,
+              "description": "Optional Subtext project key or ID."
+            },
+            "ab_compare": {
+              "type": "boolean",
+              "default": false,
+              "description": "Whether this plan requests an A/B visual comparison."
+            },
+            "notify_im": {
+              "type": "boolean",
+              "default": false,
+              "description": "Whether to also push an IM decision card immediately (default: false)."
+            },
+            "next_check_hours": {
+              "type": "number",
+              "minimum": 0.25,
+              "maximum": 8760,
+              "default": 24,
+              "description": "Clock window in hours for the new open item (default: 24)."
+            },
+            "profile": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120,
+              "description": "Optional named Subtext/nb-hub credential profile override."
+            }
+          }
+        },
+        "accesses": [],
+        "concurrencySafe": false,
+        "disclosure": "inline"
+      },
+      {
+        "schemaVersion": 1,
+        "name": "subtext_inbox",
+        "description": "Fetch the Subtext Decision Inbox (pending plan approvals, PR reviews, A/B variant choices, alerts, and due items) merged with locally held Subtext branch gates.",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "scope": {
+              "type": "string",
+              "enum": [
+                "mine",
+                "all"
+              ],
+              "default": "mine",
+              "description": "Decision Inbox visibility scope (default: mine)."
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "all",
+                "plan_approval",
+                "pr_review",
+                "ab_choice",
+                "alert",
+                "item_due",
+                "local_gates"
+              ],
+              "default": "all",
+              "description": "Optional category filter (default: all)."
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 30,
+              "description": "Maximum number of entries to return (1-100, default: 30)."
+            },
+            "include_local_gates": {
+              "type": "boolean",
+              "default": true,
+              "description": "Include unclosed local Subtext branch gates from branches.json (default: true)."
+            },
+            "profile": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120,
+              "description": "Optional named Subtext/nb-hub credential profile override."
+            }
+          }
+        },
+        "accesses": [],
+        "concurrencySafe": true,
+        "disclosure": "inline"
+      },
+      {
+        "schemaVersion": 1,
+        "name": "subtext_decide",
+        "description": "Execute a decision action on a Subtext plan, pull request, item, or alert (approve/revise/reject plan, approve PR head SHA, pick A/B variant, merge PR, add item note, close item, or mark alert handled). Surfaces server authorization errors such as 403 person_decides or 409 conflicts verbatim.",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "action"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "plan_approve",
+                "plan_revise",
+                "plan_reject",
+                "pr_approve",
+                "pr_select_variant",
+                "pr_merge",
+                "item_note",
+                "item_close",
+                "alert_handle"
+              ],
+              "description": "Decision action to perform."
+            },
+            "plan_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "description": "Target plan_id for plan_approve / plan_revise / plan_reject."
+            },
+            "pr_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "description": "Target pr_id for pr_approve / pr_select_variant / pr_merge."
+            },
+            "item_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "description": "Target item_id for item_note / item_close."
+            },
+            "alert_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "description": "Target alert_id for alert_handle."
+            },
+            "note": {
+              "type": "string",
+              "maxLength": 4000,
+              "description": "Decision note, revision instructions, or internal comment body."
+            },
+            "variant": {
+              "type": "string",
+              "enum": [
+                "A",
+                "B"
+              ],
+              "description": "Winning A/B variant for pr_select_variant."
+            },
+            "head_sha": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "description": "Optional head SHA guard for pr_approve (head_sha) or pr_merge (expected_head_sha)."
+            },
+            "queue_run": {
+              "type": "boolean",
+              "description": "Optional override for auto-queuing an execution run on plan_approve."
+            },
+            "cancel_item": {
+              "type": "boolean",
+              "description": "When true on plan_reject, also cancels the parent item."
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "done",
+                "dropped"
+              ],
+              "default": "done",
+              "description": "Target terminal state for item_close (default: done)."
+            },
+            "resolution": {
+              "type": "string",
+              "maxLength": 200,
+              "description": "Resolution text or drop reason for item_close."
+            },
+            "merge_method": {
+              "type": "string",
+              "enum": [
+                "rebase",
+                "squash",
+                "merge"
+              ],
+              "description": "Optional GitHub merge strategy for pr_merge."
+            },
+            "delete_branch": {
+              "type": "boolean",
+              "description": "Optional flag to delete the head branch on pr_merge."
+            },
+            "profile": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120,
+              "description": "Optional named Subtext/nb-hub credential profile override."
+            }
+          }
+        },
+        "accesses": [],
+        "concurrencySafe": false,
+        "disclosure": "deferred"
+      },
+      {
+        "schemaVersion": 1,
+        "name": "subtext_gate",
+        "description": "Inspect locally tracked Subtext branch gate state from branches.json or explicitly approve a held branch head SHA via the local subtext CLI.",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "status",
+                "approve"
+              ],
+              "default": "status",
+              "description": "Read local gate states (status) or approve a specific branch head SHA (approve)."
+            },
+            "branch": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 250,
+              "description": "Branch name filter (for status) or required target branch (for approve)."
+            },
+            "repo": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500,
+              "description": "Repository path or name filter (for status) or --repo directory (for approve)."
+            },
+            "head_sha": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "description": "Optional exact head SHA to bind with --sha on approve."
+            },
+            "reason": {
+              "type": "string",
+              "maxLength": 500,
+              "description": "Optional approval rationale passed to --reason on approve."
+            },
+            "land": {
+              "type": "boolean",
+              "default": false,
+              "description": "When true on approve, also passes --land to subtext approve."
+            },
+            "include_closed": {
+              "type": "boolean",
+              "default": false,
+              "description": "When true on status, includes closed/merged branch entries."
+            }
+          }
+        },
+        "accesses": [],
+        "concurrencySafe": true,
+        "disclosure": "deferred"
+      }
+    ],
+    "guiSlots": [
+      {
+        "slot": "composer-toolbar",
+        "pluginId": "kiki-subtext",
+        "id": "subtext-inbox-toolbar",
+        "label": {
+          "default": "Subtext",
+          "en": "Subtext",
+          "zh": "待拍板"
+        },
+        "tooltip": {
+          "default": "Open Subtext Decision Inbox to approve plans, PRs, A/B picks, and local branch gates",
+          "en": "Open Subtext Decision Inbox to approve plans, PRs, A/B picks, and local branch gates",
+          "zh": "打开 Subtext 待拍板面板，一键审批方案、PR/A-B 与本地分支门禁"
+        },
+        "icon": "inbox",
+        "tone": "neutral",
+        "order": 38,
+        "action": {
+          "kind": "open_plugin_panel",
+          "panelId": "inbox"
+        }
+      },
+      {
+        "slot": "slash-command",
+        "pluginId": "kiki-subtext",
+        "id": "subtext-inbox-slash",
+        "icon": "inbox",
+        "command": "subtext",
+        "description": {
+          "default": "Open the Subtext Decision Inbox workspace panel",
+          "en": "Open the Subtext Decision Inbox workspace panel",
+          "zh": "打开 Subtext 待拍板工作区面板"
+        },
+        "needsSession": false,
+        "action": {
+          "kind": "open_plugin_panel",
+          "panelId": "inbox"
+        }
+      },
+      {
+        "slot": "tool-card-renderer",
+        "pluginId": "kiki-subtext",
+        "id": "subtext-tool-card",
+        "icon": "inbox",
+        "toolNames": [
+          "subtext_queue_decision",
+          "subtext_inbox",
+          "subtext_decide",
+          "subtext_gate"
+        ],
+        "actionVerb": {
+          "default": "Subtext",
+          "en": "Subtext",
+          "zh": "Subtext"
+        },
+        "targetFieldPath": "args.title",
+        "summaryFields": [
+          {
+            "label": {
+              "default": "Action",
+              "en": "Action",
+              "zh": "动作"
+            },
+            "sourcePath": "args.action",
+            "format": "badge"
+          },
+          {
+            "label": {
+              "default": "Item",
+              "en": "Item",
+              "zh": "事项"
+            },
+            "sourcePath": "args.item_id",
+            "format": "badge"
+          },
+          {
+            "label": {
+              "default": "Plan",
+              "en": "Plan",
+              "zh": "方案"
+            },
+            "sourcePath": "args.plan_id",
+            "format": "code"
+          },
+          {
+            "label": {
+              "default": "PR",
+              "en": "PR",
+              "zh": "PR"
+            },
+            "sourcePath": "args.pr_id",
+            "format": "code"
+          },
+          {
+            "label": {
+              "default": "Branch",
+              "en": "Branch",
+              "zh": "分支"
+            },
+            "sourcePath": "args.branch",
+            "format": "code"
+          },
+          {
+            "label": {
+              "default": "Profile",
+              "en": "Profile",
+              "zh": "配置档"
+            },
+            "sourcePath": "args.profile",
+            "format": "badge"
+          }
+        ],
+        "detailFields": []
+      }
+    ]
+  }
+}

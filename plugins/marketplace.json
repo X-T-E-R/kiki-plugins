@@ -740,6 +740,45 @@
       }
     },
     {
+      "id": "kiki-subtext",
+      "tier": "official",
+      "displayName": "Subtext Decision Inbox",
+      "version": "0.1.0",
+      "description": "Queue human sign-off decisions into Subtext from any Kiki thread, and approve pending plans, PR reviews, A/B variant picks, alerts, due items, and local branch gates inside Kiki.",
+      "keywords": [
+        "subtext",
+        "nb-hub",
+        "decisions",
+        "approvals",
+        "pr-review",
+        "ab-testing",
+        "gatekeeper"
+      ],
+      "author": "Kiki",
+      "license": "MIT",
+      "relevance": {
+        "commands": [
+          "subtext",
+          "nb-hub"
+        ]
+      },
+      "source": "./official/kiki-subtext",
+      "homepage": "https://github.com/X-T-E-R/kiki-plugins/tree/main/plugins/official/kiki-subtext",
+      "localizations": {
+        "zh": {
+          "description": "在任意 Kiki 会话中把需要人类拍板的架构取舍、发布开关、方案或 A/B 选择收口到 Subtext，并在 Kiki 待拍板面板内一键审批方案、PR、提醒与本地分支门禁。",
+          "keywords": [
+            "subtext",
+            "待拍板",
+            "决策",
+            "审批",
+            "PR评审",
+            "门禁"
+          ]
+        }
+      }
+    },
+    {
       "id": "kimi-datasource",
       "tier": "official",
       "displayName": "Kimi Datasource",

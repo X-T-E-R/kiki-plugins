@@ -293,10 +293,11 @@ test('buildPanelKitAssets produces classic-JS inline bundle with zero Emoji and 
   assert.equal(typeof ctx.exportedRemote.attachRemoteMagnifier, 'function');
 
   const { synced } = await syncPanelKit({ check: true });
-  assert.equal(synced.length, 15, `Expected all 15 business panels synced, got ${synced.length}`);
+  assert.equal(synced.length, 16, `Expected all 16 business panels synced, got ${synced.length}`);
   assert.ok(synced.includes('plugins/official/kiki-relay/panel.html'));
   assert.ok(synced.includes('plugins/official/kiki-uu-remote/panel.html'));
   assert.ok(synced.includes('plugins/official/kiki-visual-brief/panel.html'));
+  assert.ok(synced.includes('plugins/official/kiki-subtext/panel.html'));
 });
 
 test('createRemoteLeaseStore isolates targets, aborts in-flight agent ops on takeover, and omits plaintext from human summary', async () => {

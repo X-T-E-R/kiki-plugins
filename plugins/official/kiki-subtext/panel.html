@@ -1,0 +1,2695 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Subtext · 待拍板</title>
+  <style>
+    /* @kiki-panel-kit:theme:start */
+    /* GENERATED from shared/panel-kit/theme.css — run `npm run sync:panels`; do not edit this block. */
+    :root {
+      color-scheme: light dark;
+      font-synthesis: none;
+      --bg: var(--color-canvas, #f6f4ef);
+      --paper: var(--color-paper, #fcfbf8);
+      --panel: var(--color-panel, #efece4);
+      --ink: var(--color-ink, #1b1a17);
+      --ink-soft: var(--color-ink-soft, #5c5850);
+      --ink-faint: var(--color-ink-faint, #8c867b);
+      --line: var(--color-hairline, rgba(27, 26, 23, 0.10));
+      --line-strong: var(--color-hairline-strong, rgba(27, 26, 23, 0.18));
+      --accent: var(--color-accent, #2c5e4f);
+      --accent-deep: var(--color-accent-deep, #22493d);
+      --accent-soft: rgba(44, 94, 79, 0.10);
+      --on-accent: var(--color-on-accent, #fcfbf8);
+      --ok: var(--color-success, #2c6e49);
+      --warn: var(--color-amber-ink, #8a5a19);
+      --warn-bg: var(--color-amber-card, rgba(138, 90, 25, 0.11));
+      --danger: var(--color-danger, #a63429);
+      --danger-bg: rgba(166, 52, 41, 0.09);
+      --wash: rgba(27, 26, 23, 0.04);
+      --sans: "Instrument Sans", ui-sans-serif, system-ui, "Segoe UI", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+      --display: "Newsreader", Georgia, "Songti SC", "Noto Serif SC", serif;
+      --mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+      --radius: 6px;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --bg: var(--color-canvas, #141413);
+        --paper: var(--color-paper, #1c1b19);
+        --panel: var(--color-panel, #252320);
+        --ink: var(--color-ink, #edeae2);
+        --ink-soft: var(--color-ink-soft, #b2aca0);
+        --ink-faint: var(--color-ink-faint, #7b766c);
+        --line: var(--color-hairline, rgba(237, 234, 226, 0.10));
+        --line-strong: var(--color-hairline-strong, rgba(237, 234, 226, 0.18));
+        --accent: var(--color-accent, #58a88f);
+        --accent-deep: var(--color-accent-deep, #6ebe9f);
+        --accent-soft: rgba(88, 168, 143, 0.15);
+        --on-accent: var(--color-on-accent, #141413);
+        --ok: var(--color-success, #6bbf8e);
+        --warn: var(--color-amber-ink, #dca056);
+        --warn-bg: var(--color-amber-card, rgba(220, 160, 86, 0.14));
+        --danger: var(--color-danger, #e27a6e);
+        --danger-bg: rgba(226, 122, 110, 0.14);
+        --wash: rgba(237, 234, 226, 0.05);
+      }
+    }
+
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: var(--color-canvas, #141413);
+      --paper: var(--color-paper, #1c1b19);
+      --panel: var(--color-panel, #252320);
+      --ink: var(--color-ink, #edeae2);
+      --ink-soft: var(--color-ink-soft, #b2aca0);
+      --ink-faint: var(--color-ink-faint, #7b766c);
+      --line: var(--color-hairline, rgba(237, 234, 226, 0.10));
+      --line-strong: var(--color-hairline-strong, rgba(237, 234, 226, 0.18));
+      --accent: var(--color-accent, #58a88f);
+      --accent-deep: var(--color-accent-deep, #6ebe9f);
+      --accent-soft: rgba(88, 168, 143, 0.15);
+      --on-accent: var(--color-on-accent, #141413);
+      --ok: var(--color-success, #6bbf8e);
+      --warn: var(--color-amber-ink, #dca056);
+      --warn-bg: var(--color-amber-card, rgba(220, 160, 86, 0.14));
+      --danger: var(--color-danger, #e27a6e);
+      --danger-bg: rgba(226, 122, 110, 0.14);
+      --wash: rgba(237, 234, 226, 0.05);
+    }
+
+    :root[data-theme="light"] {
+      color-scheme: light;
+    }
+    /* @kiki-panel-kit:theme:end */
+
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: var(--bg);
+      color: var(--ink);
+      font: 13.5px/1.55 var(--sans);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .shell {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 18px 22px 44px;
+      min-width: 0;
+    }
+
+    /* Topbar */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px 14px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .brand {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      margin-right: auto;
+      min-width: 0;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 17px;
+      line-height: 1.25;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+    }
+
+    .pending-pill {
+      font-size: 12px;
+      font-weight: 550;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .pending-pill.is-zero {
+      color: var(--ink-faint);
+      background: var(--wash);
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .segmented {
+      display: inline-flex;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 2px;
+      gap: 2px;
+    }
+    .segmented button {
+      min-height: 26px;
+      padding: 0 10px;
+      border: 0;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--ink-soft);
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .segmented button.is-active {
+      background: var(--paper);
+      color: var(--ink);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+    }
+
+    select, input, textarea, button {
+      font: inherit;
+      color: inherit;
+      max-width: 100%;
+    }
+
+    select, input[type="text"], input[type="email"], input[type="password"], textarea {
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 6px 10px;
+      min-height: 30px;
+      font-size: 12.5px;
+      outline: none;
+      transition: border-color 140ms ease, background-color 140ms ease;
+    }
+    select:hover, input[type="text"]:hover, input[type="email"]:hover, input[type="password"]:hover, textarea:hover { border-color: var(--line-strong); }
+    select:focus, input[type="text"]:focus, input[type="email"]:focus, input[type="password"]:focus, textarea:focus { border-color: var(--accent); }
+    select {
+      appearance: none;
+      padding-right: 26px;
+      background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'><path d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%238c867b' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+      background-repeat: no-repeat;
+      background-position: right 8px center;
+      background-size: 11px;
+    }
+
+    button {
+      border: 1px solid transparent;
+      border-radius: var(--radius);
+      background: var(--accent);
+      color: var(--on-accent);
+      min-height: 30px;
+      padding: 0 11px;
+      font-size: 12.5px;
+      font-weight: 550;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      white-space: nowrap;
+      transition: opacity 140ms ease, background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+    button:hover:not(:disabled) { opacity: 0.9; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    button.quiet {
+      background: var(--paper);
+      color: var(--ink-soft);
+      border-color: var(--line);
+    }
+    button.quiet:hover:not(:disabled) {
+      color: var(--ink);
+      border-color: var(--line-strong);
+      opacity: 1;
+    }
+
+    button.ghost {
+      background: transparent;
+      color: var(--ink-soft);
+      border-color: transparent;
+      min-height: 26px;
+      padding: 0 8px;
+      font-size: 12px;
+    }
+    button.ghost:hover:not(:disabled) {
+      background: var(--wash);
+      color: var(--ink);
+      opacity: 1;
+    }
+
+    button.danger-quiet {
+      background: transparent;
+      color: var(--danger);
+      border-color: var(--line);
+    }
+    button.danger-quiet:hover:not(:disabled) {
+      background: var(--danger-bg);
+      border-color: var(--danger);
+      opacity: 1;
+    }
+
+    button.warn-quiet {
+      background: transparent;
+      color: var(--warn);
+      border-color: var(--line);
+    }
+    button.warn-quiet:hover:not(:disabled) {
+      background: var(--warn-bg);
+      border-color: var(--warn);
+      opacity: 1;
+    }
+
+    /* Filter strip */
+    .filter-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+      padding: 10px 0 12px;
+      border-bottom: 1px solid var(--line);
+      margin-bottom: 16px;
+    }
+    .filter-tab {
+      min-height: 28px;
+      padding: 0 10px;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--ink-soft);
+      border: 1px solid transparent;
+      font-size: 12.5px;
+      font-weight: 500;
+    }
+    .filter-tab:hover:not(:disabled) {
+      color: var(--ink);
+      background: var(--wash);
+      opacity: 1;
+    }
+    .filter-tab.is-active {
+      background: var(--paper);
+      color: var(--ink);
+      border-color: var(--line-strong);
+      font-weight: 600;
+    }
+    .tab-count {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--ink-faint);
+      font-variant-numeric: tabular-nums;
+      margin-left: 2px;
+    }
+    .filter-tab.is-active .tab-count { color: var(--accent); }
+
+    .conn-meta {
+      margin-left: auto;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--ink-faint);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 300px;
+    }
+
+    /* Status / toast / error banner */
+    .notice {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 9px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: var(--paper);
+      margin-bottom: 14px;
+      font-size: 12.5px;
+    }
+    .notice.is-error {
+      border-color: var(--danger);
+      background: var(--danger-bg);
+      color: var(--danger);
+    }
+    .notice.is-ok {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: var(--accent-deep);
+    }
+    .notice-body { min-width: 0; flex: 1; word-break: break-word; }
+    .notice-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+    .auth-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 4px 2px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: var(--paper);
+      font-size: 12px;
+      color: var(--ink-soft);
+      white-space: nowrap;
+    }
+    .auth-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--ok);
+      flex-shrink: 0;
+    }
+    .auth-pill button.ghost {
+      min-height: 22px;
+      padding: 0 7px;
+      font-size: 11.5px;
+    }
+
+    .signin-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr 140px;
+      gap: 8px;
+    }
+    @media (max-width: 640px) {
+      .signin-grid { grid-template-columns: 1fr; }
+    }
+
+    .retry-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--warn);
+      background: var(--warn-bg);
+      color: var(--warn);
+      font-size: 12px;
+    }
+
+    /* Quick compose drawer */
+    .composer {
+      background: var(--paper);
+      border: 1px solid var(--line-strong);
+      border-radius: 10px;
+      padding: 16px 18px;
+      margin-bottom: 18px;
+      display: grid;
+      gap: 12px;
+    }
+    .composer-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .composer-head h2 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 650;
+    }
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr auto auto;
+      gap: 8px;
+    }
+    @media (max-width: 640px) {
+      .form-grid { grid-template-columns: 1fr; }
+    }
+    .field { display: grid; gap: 4px; }
+    .field label {
+      font-size: 11.5px;
+      font-weight: 550;
+      color: var(--ink-soft);
+    }
+    .field textarea {
+      resize: vertical;
+      min-height: 76px;
+      line-height: 1.5;
+    }
+    .options-list { display: grid; gap: 6px; }
+    .option-row {
+      display: grid;
+      grid-template-columns: minmax(120px, 0.34fr) 1fr auto auto;
+      gap: 6px;
+      align-items: center;
+    }
+    @media (max-width: 640px) {
+      .option-row { grid-template-columns: 1fr; }
+    }
+    .rec-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11.5px;
+      color: var(--ink-soft);
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .composer-foot {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-top: 4px;
+    }
+
+    /* Setup / empty card */
+    .empty-card {
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 26px 24px;
+      text-align: left;
+      display: grid;
+      gap: 10px;
+      max-width: 640px;
+      margin: 18px auto;
+    }
+    .empty-card.is-centered { text-align: center; justify-items: center; }
+    .empty-card h2 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 650;
+    }
+    .empty-card p {
+      margin: 0;
+      color: var(--ink-soft);
+      font-size: 13px;
+    }
+    .code-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      overflow-x: auto;
+    }
+    .code-row code { white-space: nowrap; }
+
+    /* Decision feed */
+    .feed {
+      display: grid;
+      gap: 12px;
+    }
+
+    .card {
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 15px 18px;
+      display: grid;
+      gap: 10px;
+      transition: border-color 140ms ease;
+    }
+    .card:hover { border-color: var(--line-strong); }
+    .card.is-urgent { border-left: 3px solid var(--danger); }
+    .card.is-plan { border-left: 3px solid var(--accent); }
+    .card.is-gate { border-left: 3px solid var(--warn); }
+
+    .card-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 8px;
+      font-size: 11.5px;
+      color: var(--ink-faint);
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      background: var(--wash);
+      color: var(--ink-soft);
+    }
+    .badge.is-plan { background: var(--accent-soft); color: var(--accent); }
+    .badge.is-ab { background: var(--warn-bg); color: var(--warn); }
+    .badge.is-pr { background: var(--wash); color: var(--ink); }
+    .badge.is-alert { background: var(--danger-bg); color: var(--danger); }
+    .badge.is-due { background: var(--wash); color: var(--ink-soft); }
+    .badge.is-gate { background: var(--warn-bg); color: var(--warn); }
+    .badge.is-ok { background: var(--accent-soft); color: var(--ok); }
+    .badge.is-fail { background: var(--danger-bg); color: var(--danger); }
+
+    .mono-id {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--ink-soft);
+    }
+    .meta-sep { color: var(--line-strong); }
+    .meta-right { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
+
+    .card-title {
+      margin: 0;
+      font-size: 15px;
+      line-height: 1.38;
+      font-weight: 620;
+      color: var(--ink);
+    }
+
+    .card-summary {
+      margin: 0;
+      font-size: 13px;
+      line-height: 1.6;
+      color: var(--ink-soft);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .option-pills {
+      display: grid;
+      gap: 6px;
+      margin-top: 2px;
+    }
+    .option-item {
+      padding: 8px 11px;
+      border-radius: 7px;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      font-size: 12.5px;
+      line-height: 1.48;
+      color: var(--ink);
+    }
+    .option-item.is-rec {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .option-rec-tag {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      font-weight: 650;
+      color: var(--accent);
+      margin-right: 6px;
+      text-transform: uppercase;
+    }
+
+    .rec-callout {
+      font-size: 12.5px;
+      color: var(--ink);
+      padding: 7px 11px;
+      border-left: 2px solid var(--accent);
+      background: var(--wash);
+      border-radius: 0 6px 6px 0;
+    }
+
+    .file-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .file-chip {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--ink-soft);
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: 5px;
+      padding: 1px 6px;
+    }
+
+    .ab-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 8px;
+    }
+    .ab-card {
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 10px 12px;
+      display: grid;
+      gap: 6px;
+    }
+    .ab-card.is-selected {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .ab-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-weight: 600;
+      font-size: 12.5px;
+    }
+
+    .findings-list {
+      display: grid;
+      gap: 5px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+    .findings-list li {
+      font-size: 12px;
+      line-height: 1.45;
+      color: var(--ink-soft);
+      padding: 6px 9px;
+      border-radius: 6px;
+      background: var(--bg);
+      border: 1px solid var(--line);
+    }
+    .findings-list .finding-loc {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--warn);
+      margin-right: 6px;
+    }
+
+    .card-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding-top: 4px;
+      border-top: 1px solid var(--line);
+    }
+
+    .inline-drawer {
+      display: grid;
+      gap: 8px;
+      padding: 10px 12px;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+    }
+    .inline-drawer-foot {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .inline-drawer textarea {
+      min-height: 58px;
+      width: 100%;
+    }
+
+    .loading-state {
+      padding: 36px 0;
+      text-align: center;
+      color: var(--ink-faint);
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <h1 id="brand-title">Subtext · 待拍板</h1>
+        <span class="pending-pill is-zero" id="pending-pill">0 待拍板</span>
+      </div>
+      <div class="controls">
+        <select id="profile-select" aria-label="Profile" hidden></select>
+        <div class="segmented" role="group" aria-label="Scope">
+          <button type="button" id="scope-mine" class="is-active" data-scope="mine">我的</button>
+          <button type="button" id="scope-all" data-scope="all">全部</button>
+        </div>
+        <span class="auth-pill" id="auth-pill" hidden>
+          <span class="auth-dot" aria-hidden="true"></span>
+          <span id="auth-user-label"></span>
+          <button type="button" class="ghost" id="btn-sign-out">退出</button>
+        </span>
+        <button type="button" id="btn-sign-in" class="quiet" hidden>登录拍板</button>
+        <button type="button" id="btn-refresh" class="quiet">刷新</button>
+        <button type="button" id="btn-compose">+ 记一条待拍板</button>
+        <button type="button" id="btn-console" class="quiet" hidden>Console</button>
+      </div>
+    </header>
+
+    <nav class="filter-strip" aria-label="Decision categories" id="filter-strip">
+      <button type="button" class="filter-tab is-active" data-filter="all">
+        <span data-i18n="tab_all">全部</span> <span class="tab-count" id="count-all">0</span>
+      </button>
+      <button type="button" class="filter-tab" data-filter="plan_approval">
+        <span data-i18n="tab_plans">方案拍板</span> <span class="tab-count" id="count-plans">0</span>
+      </button>
+      <button type="button" class="filter-tab" data-filter="pr_review">
+        <span data-i18n="tab_pr">PR / A-B</span> <span class="tab-count" id="count-pr">0</span>
+      </button>
+      <button type="button" class="filter-tab" data-filter="alerts_due">
+        <span data-i18n="tab_alerts">提醒与到期</span> <span class="tab-count" id="count-alerts">0</span>
+      </button>
+      <button type="button" class="filter-tab" data-filter="local_gates">
+        <span data-i18n="tab_gates">本地门禁</span> <span class="tab-count" id="count-gates">0</span>
+      </button>
+      <span class="conn-meta" id="conn-meta"></span>
+    </nav>
+
+    <div class="notice" id="notice" hidden>
+      <div class="notice-body" id="notice-body"></div>
+      <div class="notice-actions" id="notice-actions"></div>
+    </div>
+
+    <section class="composer" id="signin-drawer" hidden>
+      <div class="composer-head">
+        <h2 id="signin-heading">登录控制台以一键拍板</h2>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span class="mono-id" id="signin-host"></span>
+          <button type="button" class="ghost" id="btn-signin-close">收起</button>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+        <div class="segmented" role="group" aria-label="Sign-in mode">
+          <button type="button" id="signin-mode-password" class="is-active">邮箱密码</button>
+          <button type="button" id="signin-mode-token">一次性令牌</button>
+        </div>
+      </div>
+      <div class="signin-grid" id="signin-password-fields">
+        <div class="field">
+          <label for="si-email" id="lbl-si-email">邮箱</label>
+          <input type="email" id="si-email" autocomplete="username" placeholder="you@example.com">
+        </div>
+        <div class="field">
+          <label for="si-password" id="lbl-si-password">密码</label>
+          <input type="password" id="si-password" autocomplete="current-password" placeholder="••••••••">
+        </div>
+        <div class="field">
+          <label for="si-totp" id="lbl-si-totp">TOTP（可选）</label>
+          <input type="text" id="si-totp" inputmode="numeric" autocomplete="one-time-code" placeholder="6 位验证码" maxlength="12">
+        </div>
+      </div>
+      <div class="field" id="signin-token-fields" hidden>
+        <label for="si-token" id="lbl-si-token">一次性登录令牌或链接</label>
+        <input type="password" id="si-token" autocomplete="off" placeholder="nbl_… 或完整登录链接">
+      </div>
+      <div class="composer-foot">
+        <button type="button" class="quiet" id="btn-signin-console" hidden>在控制台打开</button>
+        <div style="display:flex;gap:8px;align-items:center;margin-left:auto">
+          <button type="button" class="quiet" id="btn-signin-cancel">取消</button>
+          <button type="button" id="btn-signin-submit">登录拍板</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="composer" id="composer" hidden>
+      <div class="composer-head">
+        <h2 id="compose-heading">记一条待拍板</h2>
+        <button type="button" class="ghost" id="btn-compose-close">收起</button>
+      </div>
+      <div class="retry-banner" id="compose-retry-bar" hidden>
+        <span id="compose-retry-text"></span>
+        <button type="button" class="ghost" id="btn-compose-reset-retry">改建新事项</button>
+      </div>
+      <div class="form-grid">
+        <div class="field">
+          <label for="q-title" id="lbl-q-title">决策标题</label>
+          <input type="text" id="q-title" placeholder="例如：默认持久化队列选 SQLite 还是 JSONL？" maxlength="500">
+        </div>
+        <div class="field">
+          <label for="q-priority" id="lbl-q-priority">优先级</label>
+          <select id="q-priority">
+            <option value="1">P1 紧急</option>
+            <option value="2" selected>P2 高</option>
+            <option value="3">P3 常规</option>
+            <option value="4">P4 低</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="q-repo" id="lbl-q-repo">仓库（可选）</label>
+          <input type="text" id="q-repo" placeholder="owner/repo" maxlength="200">
+        </div>
+      </div>
+      <div class="field">
+        <label for="q-summary" id="lbl-q-summary">背景与待决问题</label>
+        <textarea id="q-summary" placeholder="交代约束、影响面与为什么需要人拍板……" maxlength="4000"></textarea>
+      </div>
+      <div class="field">
+        <label id="lbl-q-options">候选方案（可选）</label>
+        <div class="options-list" id="q-options"></div>
+      </div>
+      <div class="field">
+        <label for="q-rec" id="lbl-q-rec">推荐倾向（可选）</label>
+        <input type="text" id="q-rec" placeholder="例如：推荐方案 A，维护成本更低且可平滑回退" maxlength="2000">
+      </div>
+      <div class="composer-foot">
+        <button type="button" class="quiet" id="btn-add-option">+ 添加候选方案</button>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button type="button" class="quiet" id="btn-compose-cancel">取消</button>
+          <button type="button" id="btn-compose-submit">提交至 Subtext</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="setup-card" class="empty-card" hidden>
+      <h2 id="setup-title">尚未配置 Subtext 凭据</h2>
+      <p id="setup-desc">未在本地检测到有效的 nb-hub / Subtext 凭据。运行以下命令登录后点击刷新，即可同步远端待拍板队列：</p>
+      <div class="code-row">
+        <code id="setup-cmd">nb-hub auth login --profile default --url https://hub.example.com --key-stdin</code>
+        <button type="button" class="quiet" id="btn-copy-setup">复制</button>
+      </div>
+      <p id="setup-path" class="mono-id"></p>
+    </section>
+
+    <div class="loading-state" id="loading">正在同步 Subtext 待拍板……</div>
+    <section class="feed" id="feed" hidden></section>
+    <section id="empty-card" class="empty-card is-centered" hidden>
+      <h2 id="empty-title">暂无待拍板事项</h2>
+      <p id="empty-desc">当前筛选下没有等待你确认的方案、PR 或本地门禁。</p>
+    </section>
+  </main>
+
+  <script>
+    /* @kiki-panel-kit:runtime:start */
+    // GENERATED from shared/panel-kit/{storage,theme,rpc}.mjs — run `npm run sync:panels`; do not edit this block.
+    const KikiPanelKit = (() => {
+      /**
+       * Opaque ('null'-origin) sandbox-safe storage, clipboard copy, and ID helpers
+       * for Kiki plugin panels running inside <iframe sandbox="allow-scripts">.
+       */
+
+      function createSafeStorage(targetWindow) {
+        const mem = new Map();
+        const resolveStorage = () => {
+          const win = targetWindow !== undefined ? targetWindow : (typeof window !== 'undefined' ? window : null);
+          if (!win) return null;
+          try {
+            return win.localStorage || null;
+          } catch {
+            return null;
+          }
+        };
+        return {
+          get(key) {
+            const k = String(key);
+            try {
+              const s = resolveStorage();
+              if (s) {
+                const v = s.getItem(k);
+                if (v !== null) return v;
+              }
+            } catch {}
+            return mem.has(k) ? mem.get(k) : null;
+          },
+          set(key, value) {
+            const k = String(key);
+            const str = String(value);
+            mem.set(k, str);
+            try {
+              const s = resolveStorage();
+              if (s) s.setItem(k, str);
+            } catch {}
+          },
+          remove(key) {
+            const k = String(key);
+            mem.delete(k);
+            try {
+              const s = resolveStorage();
+              if (s) s.removeItem(k);
+            } catch {}
+          },
+        };
+      }
+
+      const safeStorage = createSafeStorage();
+
+      async function copyTextSafe(text, options = {}) {
+        const str = String(text ?? '');
+        const feedbackEl = options.labelEl || options.button || null;
+        const copiedLabel = typeof options.copiedLabel === 'string' ? options.copiedLabel : '';
+        const resetMs = Number.isFinite(options.resetMs) ? options.resetMs : 1200;
+        const markCopied = () => {
+          if (!feedbackEl || !copiedLabel) return;
+          const prev = feedbackEl.textContent;
+          feedbackEl.textContent = copiedLabel;
+          if (typeof setTimeout === 'function') {
+            setTimeout(() => {
+              feedbackEl.textContent = prev;
+            }, resetMs);
+          }
+        };
+
+        try {
+          const nav = options.navigatorObj !== undefined
+            ? options.navigatorObj
+            : (typeof navigator !== 'undefined' ? navigator : null);
+          if (nav && nav.clipboard && typeof nav.clipboard.writeText === 'function') {
+            await nav.clipboard.writeText(str);
+            markCopied();
+            return true;
+          }
+        } catch {}
+
+        try {
+          const doc = options.documentObj !== undefined
+            ? options.documentObj
+            : (typeof document !== 'undefined' ? document : null);
+          if (!doc || !doc.body || typeof doc.createElement !== 'function' || typeof doc.execCommand !== 'function') {
+            return false;
+          }
+          const ta = doc.createElement('textarea');
+          ta.value = str;
+          if (typeof ta.setAttribute === 'function') ta.setAttribute('readonly', '');
+          if (ta.style) {
+            ta.style.position = 'fixed';
+            ta.style.top = '-9999px';
+            ta.style.opacity = '0';
+            ta.style.pointerEvents = 'none';
+          }
+          doc.body.append(ta);
+          if (typeof ta.select === 'function') ta.select();
+          let ok = false;
+          try {
+            ok = Boolean(doc.execCommand('copy'));
+            if (ok) markCopied();
+          } catch {}
+          if (typeof ta.remove === 'function') ta.remove();
+          return ok;
+        } catch {
+          return false;
+        }
+      }
+
+      function randomId(prefix = '') {
+        const c = typeof crypto !== 'undefined' ? crypto : null;
+        let core = '';
+        if (c && typeof c.randomUUID === 'function') {
+          core = c.randomUUID();
+        } else if (c && typeof c.getRandomValues === 'function' && typeof Uint8Array === 'function') {
+          const bytes = new Uint8Array(12);
+          c.getRandomValues(bytes);
+          core = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+        } else {
+          core = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+        }
+        return prefix ? `${prefix}${core}` : core;
+      }
+
+      /**
+       * Unified 4-way presentation and theme synchronization for Kiki plugin panels:
+       * 1) URL ?theme=dark|light initial hydration
+       * 2) Host theme / colorScheme switching (dark / light / auto)
+       * 3) Host appearance skin CSS custom property injection (--color-*)
+       * 4) Host locale propagation callback
+       */
+
+      function applyThemeName(theme, root) {
+        const el = root || (typeof document !== 'undefined' ? document.documentElement : null);
+        if (!el) return null;
+        if (theme === 'dark' || theme === 'light') {
+          if (typeof el.setAttribute === 'function') el.setAttribute('data-theme', theme);
+          if (el.dataset) el.dataset.theme = theme;
+          return theme;
+        }
+        if (theme === 'auto' || theme === 'system') {
+          if (typeof el.removeAttribute === 'function') el.removeAttribute('data-theme');
+          if (el.dataset) delete el.dataset.theme;
+          return 'auto';
+        }
+        return null;
+      }
+
+      function initThemeFromUrl(options = {}) {
+        try {
+          if (typeof URLSearchParams !== 'function') return null;
+          let urlTheme = null;
+          if (options.search !== undefined) {
+            urlTheme = new URLSearchParams(options.search).get('theme');
+          } else if (typeof window !== 'undefined' && window.location && typeof window.location.search === 'string') {
+            urlTheme = new URLSearchParams(window.location.search).get('theme');
+          } else if (typeof location !== 'undefined' && typeof location.search === 'string') {
+            urlTheme = new URLSearchParams(location.search).get('theme');
+          }
+          if (urlTheme === 'dark' || urlTheme === 'light') {
+            return applyThemeName(urlTheme, options.root);
+          }
+        } catch {}
+        return null;
+      }
+
+      function applyPresentation(presentation, options = {}) {
+        const opts = typeof options === 'string' ? { fallbackTheme: options } : (options || {});
+        const el = opts.root || (typeof document !== 'undefined' ? document.documentElement : null);
+        const pres = presentation && typeof presentation === 'object' ? presentation : null;
+        const theme = applyThemeName(
+          (pres && (pres.theme || pres.colorScheme)) || opts.fallbackTheme,
+          el,
+        );
+
+        const tokenPrefix = typeof opts.tokenPrefix === 'string' ? opts.tokenPrefix : '--color-';
+        const appliedTokens = [];
+        if (el && el.style && typeof el.style.setProperty === 'function' && pres && pres.tokens && typeof pres.tokens === 'object') {
+          for (const [key, value] of Object.entries(pres.tokens)) {
+            if (typeof key === 'string' && key.startsWith(tokenPrefix) && typeof value === 'string' && value.trim()) {
+              el.style.setProperty(key, value.trim());
+              appliedTokens.push(key);
+            }
+          }
+        }
+
+        let locale = null;
+        if (pres && typeof pres.locale === 'string' && pres.locale.trim()) {
+          locale = pres.locale.trim();
+          if (typeof opts.onLocale === 'function') {
+            opts.onLocale(locale);
+          }
+        }
+
+        return { theme, locale, appliedTokens };
+      }
+
+      /**
+       * Standardized kiki.panel.v1 postMessage RPC client and MessageChannel stream helper.
+       * Enforces default request timeout protection so pending requests never leak or wedge UI state.
+       */
+
+
+      const PANEL_CHANNEL = 'kiki.panel.v1';
+      const DEFAULT_RPC_TIMEOUT_MS = 20_000;
+
+      function createPanelClient(options = {}) {
+        const channel = options.channel || PANEL_CHANNEL;
+        const defaultTimeoutMs = Number.isFinite(options.defaultTimeoutMs)
+          ? options.defaultTimeoutMs
+          : DEFAULT_RPC_TIMEOUT_MS;
+        const defaultTimeoutMessage = options.timeoutMessage || 'Request timed out';
+        const defaultErrorMessage = options.errorMessage || 'Bridge error';
+        const autoApplyPresentation = options.autoApplyPresentation !== false;
+
+        const win = options.windowObj !== undefined
+          ? options.windowObj
+          : (typeof window !== 'undefined' ? window : null);
+        const par = options.parentObj !== undefined
+          ? options.parentObj
+          : ((win && win.parent) || (typeof parent !== 'undefined' ? parent : null));
+
+        let seq = 0;
+        let parentOrigin = '';
+        let ready = false;
+        let visible = true;
+        let disposed = false;
+        const pending = new Map();
+
+        const resolveTestBridge = () => {
+          if (typeof options.testBridge === 'function') return options.testBridge;
+          if (typeof options.testBridge === 'string' && win && typeof win[options.testBridge] === 'function') {
+            return win[options.testBridge];
+          }
+          return null;
+        };
+
+        const isStandalone = () => {
+          if (ready) return false;
+          if (resolveTestBridge()) return false;
+          if (!par || typeof par.postMessage !== 'function') return true;
+          if (win && par === win && options.allowSelfParent !== true) return true;
+          return false;
+        };
+
+        const handlePresentation = (data, event) => {
+          const pres = data && typeof data.presentation === 'object' && data.presentation
+            ? data.presentation
+            : data;
+          if (autoApplyPresentation && pres) {
+            applyPresentation(pres, {
+              fallbackTheme: data && data.theme,
+              root: options.root,
+              onLocale: options.onLocale,
+            });
+          }
+          if (typeof options.onPresentation === 'function') {
+            options.onPresentation(pres, data, event);
+          }
+        };
+
+        const onMessage = (event) => {
+          if (disposed || !event) return;
+          if (par && event.source !== par) return;
+          const data = event.data;
+          if (!data || data.channel !== channel) return;
+          if (parentOrigin && typeof event.origin === 'string' && event.origin && event.origin !== parentOrigin) return;
+          if (!parentOrigin && data.kind === 'init' && typeof event.origin === 'string' && event.origin && event.origin !== 'null') {
+            parentOrigin = event.origin;
+          }
+
+          if (data.kind === 'presentation' || data.kind === 'theme') {
+            handlePresentation(data, event);
+            return;
+          }
+
+          if (data.kind === 'visibility') {
+            visible = data.visible !== false;
+            if (typeof options.onVisibility === 'function') {
+              options.onVisibility(visible, data, event);
+            }
+            return;
+          }
+
+          if (data.kind === 'init') {
+            ready = true;
+            visible = data.visible !== false;
+            if (data.presentation || data.theme || data.colorScheme || data.tokens || data.locale) {
+              handlePresentation(data, event);
+            }
+            if (typeof options.onInit === 'function') {
+              options.onInit(data, event);
+            }
+            return;
+          }
+
+          if (data.kind === 'response') {
+            const entry = pending.get(data.id);
+            if (!entry) {
+              if (event.ports && event.ports[0]) {
+                try {
+                  event.ports[0].postMessage({ __kikiStreamControl: 'close' });
+                  event.ports[0].close();
+                } catch {}
+              }
+              return;
+            }
+            pending.delete(data.id);
+            if (entry.timer !== null && typeof clearTimeout === 'function') {
+              clearTimeout(entry.timer);
+            }
+            if (data.ok === true) {
+              if (entry.withPort) {
+                entry.resolve({ result: data.result, port: (event.ports && event.ports[0]) || null });
+              } else {
+                entry.resolve(data.result);
+              }
+            } else {
+              const msg = (typeof data.error === 'string' && data.error)
+                || (data.error && typeof data.error.message === 'string' && data.error.message)
+                || defaultErrorMessage;
+              entry.reject(new Error(msg));
+            }
+            return;
+          }
+
+          if (typeof options.onEvent === 'function') {
+            options.onEvent(data, event);
+          }
+        };
+
+        if (win && typeof win.addEventListener === 'function') {
+          win.addEventListener('message', onMessage);
+        }
+
+        function request(method, payload = {}, opts = {}) {
+          const withPort = Boolean(opts.withPort);
+          const bridge = resolveTestBridge();
+          if (bridge) {
+            return Promise.resolve(bridge(method, payload, withPort));
+          }
+          if (disposed) {
+            return Promise.reject(new Error('Panel bridge disposed'));
+          }
+          if (isStandalone()) {
+            return Promise.reject(new Error(options.standaloneErrorMessage || 'Standalone preview mode'));
+          }
+
+          const id = ++seq;
+          const timeoutMs = opts.timeoutMs !== undefined ? opts.timeoutMs : defaultTimeoutMs;
+          const targetOrigin = !parentOrigin || parentOrigin === 'null' ? '*' : parentOrigin;
+
+          return new Promise((resolve, reject) => {
+            let timer = null;
+            if (typeof setTimeout === 'function' && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+              timer = setTimeout(() => {
+                if (!pending.has(id)) return;
+                pending.delete(id);
+                const err = new Error(opts.timeoutMessage || defaultTimeoutMessage);
+                err.code = 'timeout';
+                reject(err);
+              }, timeoutMs);
+            }
+            pending.set(id, { resolve, reject, timer, withPort });
+            try {
+              par.postMessage({ channel, kind: 'request', id, method, ...payload }, targetOrigin);
+            } catch (err) {
+              pending.delete(id);
+              if (timer !== null && typeof clearTimeout === 'function') clearTimeout(timer);
+              reject(err);
+            }
+          });
+        }
+
+        function dispose() {
+          if (disposed) return;
+          disposed = true;
+          if (win && typeof win.removeEventListener === 'function') {
+            win.removeEventListener('message', onMessage);
+          }
+          for (const [id, entry] of pending) {
+            pending.delete(id);
+            if (entry.timer !== null && typeof clearTimeout === 'function') {
+              clearTimeout(entry.timer);
+            }
+            entry.reject(new Error('Panel bridge disposed'));
+          }
+        }
+
+        return {
+          channel,
+          request,
+          call: (action, args = {}, opts = {}) => request('plugin.call', { action, args }, opts),
+          getSettings: (opts = {}) => request('plugin.settings.get', {}, opts),
+          patchSettings: (values, opts = {}) => request('plugin.settings.patch', { values }, opts),
+          setDirty: (dirty, opts = {}) => request('plugin.dirty', { dirty: Boolean(dirty) }, opts),
+          installPrerequisite: (prerequisiteId, consent = true, opts = {}) =>
+            request('plugin.installPrerequisite', { prerequisiteId, consent }, opts),
+          sendSessionMessage: (text, sessionId, opts = {}) =>
+            request('session.sendMessage', { ...(sessionId ? { sessionId } : {}), text }, opts),
+          openStream: (stream, args = {}, opts = {}) =>
+            request('plugin.openStream', { stream, args }, { timeoutMs: 4000, ...opts, withPort: true }),
+          isReady: () => ready,
+          isVisible: () => visible,
+          isStandalone,
+          getOrigin: () => parentOrigin,
+          pendingCount: () => pending.size,
+          dispose,
+        };
+      }
+
+      async function openManagedStream(client, stream, args = {}, handlers = {}) {
+        const { result, port } = await client.openStream(stream, args, handlers.openOpts || {});
+        if (!port) {
+          throw new Error('Host did not transfer a stream port');
+        }
+
+        let closed = false;
+        const close = (notifyHost = true) => {
+          if (closed) return;
+          closed = true;
+          try {
+            if (notifyHost && typeof port.postMessage === 'function') {
+              port.postMessage({ __kikiStreamControl: 'close' });
+            }
+          } catch {}
+          try {
+            port.onmessage = null;
+            port.onmessageerror = null;
+            if (typeof port.close === 'function') port.close();
+          } catch {}
+        };
+
+        port.onmessage = (event) => {
+          const data = event ? event.data : undefined;
+          if (data && typeof data === 'object' && data.__kikiStreamEvent === 'close') {
+            close(false);
+            if (typeof handlers.onClose === 'function') {
+              handlers.onClose(data.reason || 'closed');
+            }
+            return;
+          }
+          if (typeof handlers.onMessage === 'function') {
+            handlers.onMessage(data, event);
+          }
+        };
+
+        port.onmessageerror = (event) => {
+          if (typeof handlers.onError === 'function') {
+            handlers.onError(event);
+          }
+        };
+
+        return { port, result, close };
+      }
+
+      return {
+        createSafeStorage,
+        safeStorage,
+        copyTextSafe,
+        randomId,
+        applyThemeName,
+        initThemeFromUrl,
+        applyPresentation,
+        PANEL_CHANNEL,
+        DEFAULT_RPC_TIMEOUT_MS,
+        createPanelClient,
+        openManagedStream,
+      };
+    })();
+    /* @kiki-panel-kit:runtime:end */
+
+    (() => {
+      const I18N = {
+        zh: {
+          brand: 'Subtext · 待拍板',
+          pending: (n) => (n > 0 ? `${n} 待拍板` : '已清空'),
+          mine: '我的',
+          all: '全部',
+          refresh: '刷新',
+          compose: '+ 记一条待拍板',
+          console: 'Console',
+          tab_all: '全部',
+          tab_plans: '方案拍板',
+          tab_pr: 'PR / A-B',
+          tab_alerts: '提醒与到期',
+          tab_gates: '本地门禁',
+          loading: '正在同步 Subtext 待拍板……',
+          empty_title: '暂无待拍板事项',
+          empty_desc: '当前筛选下没有等待你确认的方案、PR 或本地门禁。',
+          setup_title: '尚未配置 Subtext 凭据',
+          setup_desc: '未检测到有效的 nb-hub / Subtext 凭据。登录后点击刷新即可同步远端待拍板队列（本地分支门禁仍可离线查看）：',
+          copy: '复制',
+          copied: '已复制',
+          compose_heading: '记一条待拍板',
+          collapse: '收起',
+          lbl_title: '决策标题',
+          lbl_priority: '优先级',
+          lbl_repo: '仓库（可选）',
+          lbl_summary: '背景与待决问题',
+          lbl_options: '候选方案（可选）',
+          lbl_rec: '推荐倾向（可选）',
+          add_option: '+ 添加候选方案',
+          cancel: '取消',
+          submit: '提交至 Subtext',
+          submitting: '提交中……',
+          badge_plan: '方案拍板',
+          badge_ab: 'A/B 选择',
+          badge_pr: 'PR 评审',
+          badge_alert: '提醒',
+          badge_alert_urgent: '紧急提醒',
+          badge_due: '到期事项',
+          badge_gate: '本地门禁',
+          approve: '批准',
+          revise: '要求修改',
+          reject: '驳回',
+          confirm_revise: '发送修改意见',
+          confirm_reject: '确认驳回',
+          cancel_item: '同时取消该事项',
+          note_placeholder: '输入补充说明或修改要求……',
+          pick_variant: (k) => `选方案 ${k}`,
+          selected_variant: (k) => `已选方案 ${k}`,
+          approve_sha: '批准当前 SHA',
+          merge_pr: '合并 PR',
+          handle_alert: '标记已处理',
+          add_note: '补备注',
+          send_note: '提交备注',
+          mark_done: '标记完成',
+          approve_gate: '批准此 SHA',
+          open_console: '在控制台打开',
+          checks_pass: (n) => `通过 ${n}`,
+          checks_fail: (n) => `失败 ${n}`,
+          checks_pend: (n) => `待跑 ${n}`,
+          rec_prefix: '推荐',
+          opt_label_ph: '方案名（如 方案 A）',
+          opt_summary_ph: '核心做法与取舍说明',
+          opt_rec: '推荐',
+          queued_ok: (id) => `已记入 Subtext（${id}），立即出现在待拍板队列。`,
+          decided_ok: '拍板已生效。',
+          gate_ok: (b) => `已批准本地分支门禁：${b}`,
+          title_required: '请填写决策标题与背景说明。',
+          note_required: '请填写备注内容。',
+          sign_in_btn: '登录拍板',
+          signed_in_as: (u) => `已登录拍板: ${u}`,
+          sign_out_btn: '退出',
+          signin_heading: '登录控制台以一键拍板',
+          signin_mode_password: '邮箱密码',
+          signin_mode_token: '一次性令牌',
+          lbl_si_email: '邮箱',
+          lbl_si_password: '密码',
+          lbl_si_totp: 'TOTP（可选）',
+          lbl_si_token: '一次性登录令牌或链接',
+          signin_submit: '登录拍板',
+          signing_in: '登录中……',
+          signin_required_fields: '请输入邮箱与密码。',
+          signin_required_token: '请输入一次性登录令牌或链接。',
+          signin_ok: (u) => `已登录拍板（${u}），现在可直接一键审批。`,
+          signout_ok: '已退出控制台拍板登录态。',
+          signout_local_only: '已清除本地控制台登录态（远端吊销未确认，可在控制台手动退出）。',
+          signin_needed_hint: '远程拍板需人类控制台登录态：可在此登录拍板，或点击右侧在控制台打开。',
+          session_expired_hint: '控制台登录态已失效，请重新登录拍板或在控制台打开。',
+          person_decides_hint: 'Agent API 密钥仅支持提单与读取，无法执行人类专属拍板；请先登录拍板或在控制台打开。',
+          retry_item_hint: (id, host) => `事项 ${id}${host ? ` (${host})` : ''} 已创建但方案提交失败；重试将直接附加方案至 ${id}，不会重复建单。`,
+          retry_reset_btn: '改建新事项',
+          dismiss: '关闭',
+          just_now: '刚刚',
+          mins_ago: (n) => `${n} 分钟前`,
+          hours_ago: (n) => `${n} 小时前`,
+          days_ago: (n) => `${n} 天前`,
+        },
+        en: {
+          brand: 'Subtext · Decisions',
+          pending: (n) => (n > 0 ? `${n} pending` : 'All clear'),
+          mine: 'Mine',
+          all: 'All',
+          refresh: 'Refresh',
+          compose: '+ Queue decision',
+          console: 'Console',
+          tab_all: 'All',
+          tab_plans: 'Plans',
+          tab_pr: 'PR / A-B',
+          tab_alerts: 'Alerts & Due',
+          tab_gates: 'Local Gates',
+          loading: 'Syncing Subtext Decision Inbox...',
+          empty_title: 'Nothing waiting for sign-off',
+          empty_desc: 'No pending plans, PR reviews, alerts, or held local gates in this filter.',
+          setup_title: 'Subtext credentials not configured',
+          setup_desc: 'No active nb-hub / Subtext profile was found. Log in and click Refresh to sync your remote inbox (local branch gates still appear below):',
+          copy: 'Copy',
+          copied: 'Copied',
+          compose_heading: 'Queue a human decision',
+          collapse: 'Close',
+          lbl_title: 'Decision title',
+          lbl_priority: 'Priority',
+          lbl_repo: 'Target repo (optional)',
+          lbl_summary: 'Context and trade-off',
+          lbl_options: 'Candidate options (optional)',
+          lbl_rec: 'Recommendation (optional)',
+          add_option: '+ Add option',
+          cancel: 'Cancel',
+          submit: 'Queue to Subtext',
+          submitting: 'Submitting...',
+          badge_plan: 'Plan Approval',
+          badge_ab: 'A/B Choice',
+          badge_pr: 'PR Review',
+          badge_alert: 'Alert',
+          badge_alert_urgent: 'Urgent Alert',
+          badge_due: 'Due Item',
+          badge_gate: 'Local Gate',
+          approve: 'Approve',
+          revise: 'Request revision',
+          reject: 'Reject',
+          confirm_revise: 'Send revision note',
+          confirm_reject: 'Confirm reject',
+          cancel_item: 'Also cancel parent item',
+          note_placeholder: 'Add decision note or revision guidance...',
+          pick_variant: (k) => `Pick ${k}`,
+          selected_variant: (k) => `Selected ${k}`,
+          approve_sha: 'Approve SHA',
+          merge_pr: 'Merge PR',
+          handle_alert: 'Mark handled',
+          add_note: 'Add note',
+          send_note: 'Save note',
+          mark_done: 'Mark done',
+          approve_gate: 'Approve SHA',
+          open_console: 'Open in Console',
+          checks_pass: (n) => `${n} passed`,
+          checks_fail: (n) => `${n} failed`,
+          checks_pend: (n) => `${n} pending`,
+          rec_prefix: 'Recommended',
+          opt_label_ph: 'Option label (e.g. Option A)',
+          opt_summary_ph: 'Key behavior and trade-off',
+          opt_rec: 'Recommended',
+          queued_ok: (id) => `Filed to Subtext (${id}) and queued for sign-off.`,
+          decided_ok: 'Decision recorded.',
+          gate_ok: (b) => `Approved local branch gate: ${b}`,
+          title_required: 'Please provide both a decision title and context summary.',
+          note_required: 'Please enter a note first.',
+          sign_in_btn: 'Sign in to decide',
+          signed_in_as: (u) => `Signed in: ${u}`,
+          sign_out_btn: 'Sign out',
+          signin_heading: 'Sign in to Console for 1-click decisions',
+          signin_mode_password: 'Email & password',
+          signin_mode_token: 'One-time token',
+          lbl_si_email: 'Email',
+          lbl_si_password: 'Password',
+          lbl_si_totp: 'TOTP (optional)',
+          lbl_si_token: 'One-time login token or link',
+          signin_submit: 'Sign in',
+          signing_in: 'Signing in...',
+          signin_required_fields: 'Please enter both email and password.',
+          signin_required_token: 'Please enter a one-time login token or link.',
+          signin_ok: (u) => `Signed in as ${u}. Human-only decisions are now unlocked in this panel.`,
+          signout_ok: 'Signed out of Console session.',
+          signout_local_only: 'Cleared local Console session (remote revocation was not confirmed).',
+          signin_needed_hint: 'Human Console sign-in is required for remote decisions: sign in here or open in Console.',
+          session_expired_hint: 'Console session expired. Sign in again to decide here, or open in Console.',
+          person_decides_hint: 'Agent API keys cannot approve human-only gates. Sign in with your Console account or open in Console.',
+          retry_item_hint: (id, host) => `Item ${id}${host ? ` (${host})` : ''} was created before plan creation failed. Retry attaches the plan to ${id} without creating a duplicate.`,
+          retry_reset_btn: 'Start fresh',
+          dismiss: 'Dismiss',
+          just_now: 'just now',
+          mins_ago: (n) => `${n}m ago`,
+          hours_ago: (n) => `${n}h ago`,
+          days_ago: (n) => `${n}d ago`,
+        },
+      };
+
+      const HUMAN_ONLY_ACTIONS = new Set([
+        'plan_approve',
+        'plan_revise',
+        'plan_reject',
+        'pr_approve',
+        'pr_select_variant',
+        'pr_merge',
+        'alert_handle',
+      ]);
+
+      const state = {
+        lang: (typeof navigator !== 'undefined' && /^zh/i.test(navigator.language || '')) ? 'zh' : 'en',
+        scope: 'mine',
+        filter: 'all',
+        explicitProfile: '',
+        loadedProfile: '',
+        loadedBaseUrl: '',
+        loadSeq: 0,
+        busy: false,
+        switching: false,
+        actingId: null,
+        openDrawer: null, // { id, mode }
+        signInMode: 'password', // 'password' | 'token'
+        signInContextUrl: '',
+        composeRetryItemId: '',
+        composeRetryConn: null,
+        data: null,
+      };
+
+      const $ = (id) => document.getElementById(id);
+      const t = (key, ...args) => {
+        const dict = I18N[state.lang] || I18N.en;
+        const val = dict[key];
+        return typeof val === 'function' ? val(...args) : (val ?? key);
+      };
+
+      function el(tag, attrs = {}, ...children) {
+        const node = document.createElement(tag);
+        for (const [k, v] of Object.entries(attrs || {})) {
+          if (v === undefined || v === null || v === false) continue;
+          if (k === 'class') node.className = v;
+          else if (k === 'hidden') node.hidden = Boolean(v);
+          else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
+          else if (k === 'dataset' && typeof v === 'object') Object.assign(node.dataset, v);
+          else node.setAttribute(k, v === true ? '' : String(v));
+        }
+        for (const child of children.flat()) {
+          if (child === undefined || child === null || child === false) continue;
+          node.append(typeof child === 'string' ? document.createTextNode(child) : child);
+        }
+        return node;
+      }
+
+      function relativeTime(iso) {
+        if (!iso) return '';
+        const ms = Date.parse(iso);
+        if (!Number.isFinite(ms)) return '';
+        const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+        if (diffSec < 60) return t('just_now');
+        const mins = Math.floor(diffSec / 60);
+        if (mins < 60) return t('mins_ago', mins);
+        const hours = Math.floor(mins / 60);
+        if (hours < 24) return t('hours_ago', hours);
+        return t('days_ago', Math.floor(hours / 24));
+      }
+
+      function parseStructuredSummary(raw) {
+        const text = String(raw || '').trim();
+        if (!text) return { lead: '', options: [], recommendation: '' };
+        const parts = text.split(/\n\n+/);
+        const leadParts = [];
+        const options = [];
+        let recommendation = '';
+        for (const block of parts) {
+          if (/^(?:Options|选项)\s*[:：]/i.test(block)) {
+            const lines = block.split('\n').slice(1);
+            for (const line of lines) {
+              const cleaned = line.replace(/^\s*[-*•]\s*/, '').trim();
+              if (!cleaned) continue;
+              const rec = /^\[(?:Recommended|推荐)\]\s*/i.test(cleaned);
+              options.push({
+                recommended: rec,
+                text: cleaned.replace(/^\[(?:Recommended|推荐)\]\s*/i, ''),
+              });
+            }
+          } else if (/^(?:Recommendation|推荐)\s*[:：]/i.test(block)) {
+            recommendation = block.replace(/^(?:Recommendation|推荐)\s*[:：]\s*/i, '').trim();
+          } else {
+            leadParts.push(block);
+          }
+        }
+        return { lead: leadParts.join('\n\n'), options, recommendation };
+      }
+
+      function showNotice(kind, text, consoleUrl = '') {
+        const box = $('notice');
+        box.className = `notice ${kind === 'error' ? 'is-error' : kind === 'ok' ? 'is-ok' : ''}`;
+        $('notice-body').textContent = text;
+        const actions = $('notice-actions');
+        actions.replaceChildren();
+        if (consoleUrl) {
+          actions.append(el('button', {
+            type: 'button',
+            class: 'quiet',
+            onclick: () => openExternal(consoleUrl),
+          }, t('open_console')));
+        }
+        actions.append(el('button', {
+          type: 'button',
+          class: 'ghost',
+          onclick: () => { box.hidden = true; },
+        }, t('dismiss')));
+        box.hidden = false;
+      }
+
+      function clearNotice() {
+        $('notice').hidden = true;
+      }
+
+      function applyStaticLocale() {
+        document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
+        $('brand-title').textContent = t('brand');
+        $('scope-mine').textContent = t('mine');
+        $('scope-all').textContent = t('all');
+        $('btn-refresh').textContent = t('refresh');
+        $('btn-compose').textContent = t('compose');
+        $('btn-console').textContent = t('console');
+        $('btn-sign-in').textContent = t('sign_in_btn');
+        $('btn-sign-out').textContent = t('sign_out_btn');
+        $('signin-heading').textContent = t('signin_heading');
+        $('btn-signin-close').textContent = t('collapse');
+        $('signin-mode-password').textContent = t('signin_mode_password');
+        $('signin-mode-token').textContent = t('signin_mode_token');
+        $('lbl-si-email').textContent = t('lbl_si_email');
+        $('lbl-si-password').textContent = t('lbl_si_password');
+        $('lbl-si-totp').textContent = t('lbl_si_totp');
+        $('lbl-si-token').textContent = t('lbl_si_token');
+        $('btn-signin-console').textContent = t('open_console');
+        $('btn-signin-cancel').textContent = t('cancel');
+        $('btn-signin-submit').textContent = t('signin_submit');
+        $('compose-heading').textContent = t('compose_heading');
+        $('btn-compose-close').textContent = t('collapse');
+        $('btn-compose-reset-retry').textContent = t('retry_reset_btn');
+        $('lbl-q-title').textContent = t('lbl_title');
+        $('lbl-q-priority').textContent = t('lbl_priority');
+        $('lbl-q-repo').textContent = t('lbl_repo');
+        $('lbl-q-summary').textContent = t('lbl_summary');
+        $('lbl-q-options').textContent = t('lbl_options');
+        $('lbl-q-rec').textContent = t('lbl_rec');
+        $('btn-add-option').textContent = t('add_option');
+        $('btn-compose-cancel').textContent = t('cancel');
+        $('btn-compose-submit').textContent = t('submit');
+        $('setup-title').textContent = t('setup_title');
+        $('setup-desc').textContent = t('setup_desc');
+        $('btn-copy-setup').textContent = t('copy');
+        $('empty-title').textContent = t('empty_title');
+        $('empty-desc').textContent = t('empty_desc');
+        for (const node of document.querySelectorAll('[data-i18n]')) {
+          node.textContent = t(node.getAttribute('data-i18n'));
+        }
+      }
+
+      KikiPanelKit.initThemeFromUrl();
+
+      const client = KikiPanelKit.createPanelClient({
+        testBridge: '__SUBTEXT_TEST_BRIDGE__',
+        onLocale(loc) {
+          const next = /^zh/i.test(String(loc || '')) ? 'zh' : 'en';
+          if (next !== state.lang) {
+            state.lang = next;
+            applyStaticLocale();
+            render();
+          }
+        },
+        onInit() {
+          void loadBootstrap();
+        },
+      });
+
+      function openExternal(url) {
+        if (!url) return;
+        client.request('plugin.openExternal', { url: String(url) }, { timeoutMs: 5000 }).catch(() => {
+          KikiPanelKit.copyTextSafe(String(url));
+          showNotice('ok', `${t('copied')}: ${url}`);
+        });
+      }
+
+      function getSnapshotConn() {
+        return {
+          profile: state.loadedProfile || state.data?.profile || '',
+          baseUrl: state.loadedBaseUrl || state.data?.base_url || '',
+        };
+      }
+
+      function buildItemConsoleUrl(itemId, baseUrlOverride = '') {
+        const base = String(baseUrlOverride || state.loadedBaseUrl || state.data?.base_url || '').replace(/\/+$/, '');
+        if (!base) return state.data?.console_url || '';
+        if (itemId) return `${base}/console/items?item=${encodeURIComponent(String(itemId))}`;
+        return `${base}/console/`;
+      }
+
+      function filteredEntries() {
+        const entries = Array.isArray(state.data?.entries) ? state.data.entries : [];
+        if (state.filter === 'all') return entries;
+        if (state.filter === 'plan_approval') return entries.filter((e) => e.type === 'plan_approval');
+        if (state.filter === 'pr_review') return entries.filter((e) => e.type === 'pr_review');
+        if (state.filter === 'alerts_due') return entries.filter((e) => e.type === 'alert' || e.type === 'item_due');
+        if (state.filter === 'local_gates') {
+          if (Array.isArray(state.data?.local_gates)) {
+            return state.data.local_gates.map((gate) => ({
+              type: 'local_gate',
+              id: gate.key,
+              item_id: null,
+              urgency: gate.last_verdict === 'HELD_FOR_LEAD' ? 0 : 1,
+              at: gate.updated_at || '',
+              gate,
+            }));
+          }
+          return entries.filter((e) => e.type === 'local_gate');
+        }
+        return entries;
+      }
+
+      function clearSignInSecrets() {
+        $('si-password').value = '';
+        $('si-totp').value = '';
+        $('si-token').value = '';
+      }
+
+      function setSignInMode(mode) {
+        state.signInMode = mode === 'token' ? 'token' : 'password';
+        $('signin-mode-password').classList.toggle('is-active', state.signInMode === 'password');
+        $('signin-mode-token').classList.toggle('is-active', state.signInMode === 'token');
+        $('signin-password-fields').hidden = state.signInMode !== 'password';
+        $('signin-token-fields').hidden = state.signInMode !== 'token';
+      }
+
+      function openSignInDrawer(contextConsoleUrl = '') {
+        state.signInContextUrl = contextConsoleUrl || buildItemConsoleUrl('');
+        const hostEl = $('signin-host');
+        const base = state.loadedBaseUrl || state.data?.base_url || '';
+        let host = base;
+        try { if (base) host = new URL(base).host; } catch {}
+        hostEl.textContent = host;
+        const consoleBtn = $('btn-signin-console');
+        if (state.signInContextUrl) {
+          consoleBtn.hidden = false;
+          consoleBtn.onclick = () => openExternal(state.signInContextUrl);
+        } else {
+          consoleBtn.hidden = true;
+        }
+        setSignInMode(state.signInMode);
+        $('signin-drawer').hidden = false;
+        const focusEl = state.signInMode === 'token' ? $('si-token') : $('si-email');
+        if (focusEl && typeof focusEl.focus === 'function') focusEl.focus();
+      }
+
+      function closeSignInDrawer() {
+        $('signin-drawer').hidden = true;
+        state.signInContextUrl = '';
+        clearSignInSecrets();
+      }
+
+      function renderAuthControls() {
+        const hs = state.data?.human_session;
+        const hasBaseUrl = Boolean(state.loadedBaseUrl || state.data?.base_url);
+        const pill = $('auth-pill');
+        const signInBtn = $('btn-sign-in');
+        if (hs && hs.signed_in && hs.user) {
+          const display = hs.user.name || hs.user.email || hs.user.user_id || 'human';
+          $('auth-user-label').textContent = t('signed_in_as', display);
+          pill.hidden = false;
+          signInBtn.hidden = true;
+        } else if (hasBaseUrl) {
+          pill.hidden = true;
+          signInBtn.hidden = false;
+        } else {
+          pill.hidden = true;
+          signInBtn.hidden = true;
+        }
+      }
+
+      function renderComposeRetryBar() {
+        const bar = $('compose-retry-bar');
+        if (state.composeRetryItemId) {
+          let host = '';
+          try { if (state.composeRetryConn?.baseUrl) host = new URL(state.composeRetryConn.baseUrl).host; } catch {}
+          $('compose-retry-text').textContent = t('retry_item_hint', state.composeRetryItemId, host);
+          bar.hidden = false;
+        } else {
+          bar.hidden = true;
+        }
+      }
+
+      function renderCounts() {
+        const counts = state.data?.counts || {};
+        const total = Number(counts.total ?? (state.data?.entries?.length || 0));
+        const plans = Number(counts.plan_approval ?? 0);
+        const prs = Number(counts.pr_review ?? 0);
+        const alertsDue = Number(counts.alert ?? 0) + Number(counts.item_due ?? 0);
+        const gates = Number(counts.local_gates ?? 0);
+
+        const pill = $('pending-pill');
+        pill.textContent = t('pending', total);
+        pill.className = `pending-pill${total === 0 ? ' is-zero' : ''}`;
+
+        $('count-all').textContent = String(total);
+        $('count-plans').textContent = String(plans);
+        $('count-pr').textContent = String(prs);
+        $('count-alerts').textContent = String(alertsDue);
+        $('count-gates').textContent = String(gates);
+      }
+
+      function renderProfilesAndMeta() {
+        const select = $('profile-select');
+        const profiles = Array.isArray(state.data?.profiles) ? state.data.profiles : [];
+        if (profiles.length > 0) {
+          select.replaceChildren();
+          const activeName = state.loadedProfile || state.data?.profile || '';
+          for (const p of profiles) {
+            const opt = el('option', { value: p.name }, `${p.name}${p.is_default ? ' *' : ''}`);
+            if (p.name === activeName) opt.selected = true;
+            select.append(opt);
+          }
+          if (activeName) select.value = activeName;
+          select.hidden = profiles.length <= 1;
+        } else {
+          select.hidden = true;
+        }
+
+        renderAuthControls();
+
+        const consoleBtn = $('btn-console');
+        if (state.data?.console_url) {
+          consoleBtn.hidden = false;
+          consoleBtn.onclick = () => openExternal(state.data.console_url);
+        } else {
+          consoleBtn.hidden = true;
+        }
+
+        const meta = $('conn-meta');
+        if (state.data?.configured && state.data?.base_url) {
+          let host = state.data.base_url;
+          try { host = new URL(state.data.base_url).host; } catch {}
+          meta.textContent = `${state.data.profile} · ${host}`;
+        } else {
+          meta.textContent = '';
+        }
+      }
+
+      async function submitSignIn() {
+        const snapConn = getSnapshotConn();
+        if (!snapConn.baseUrl) {
+          showNotice('error', 'Subtext server URL is not configured.');
+          return;
+        }
+        const payload = {
+          baseUrl: snapConn.baseUrl,
+          ...(snapConn.profile ? { profile: snapConn.profile } : {}),
+        };
+        if (state.signInMode === 'token') {
+          const token = $('si-token').value.trim();
+          if (!token) {
+            showNotice('error', t('signin_required_token'));
+            return;
+          }
+          payload.token = token;
+        } else {
+          const email = $('si-email').value.trim();
+          const password = $('si-password').value;
+          const totp = $('si-totp').value.trim();
+          if (!email || !password) {
+            showNotice('error', t('signin_required_fields'));
+            return;
+          }
+          payload.email = email;
+          payload.password = password;
+          if (totp) payload.totp = totp;
+        }
+
+        const submitBtn = $('btn-signin-submit');
+        submitBtn.disabled = true;
+        submitBtn.textContent = t('signing_in');
+        clearNotice();
+        try {
+          const res = await client.call('sign_in', payload);
+          const sameTarget = (state.loadedBaseUrl || state.data?.base_url || '') === snapConn.baseUrl;
+          if (res && res.ok && res.human_session?.signed_in) {
+            if (sameTarget && state.data) state.data.human_session = res.human_session;
+            if (sameTarget) closeSignInDrawer();
+            const display = res.human_session.user?.name || res.human_session.user?.email || 'human';
+            showNotice('ok', t('signin_ok', display));
+            render();
+          } else {
+            const err = res?.error || {};
+            showNotice('error', err.message || 'Sign-in failed.', state.signInContextUrl || state.data?.console_url || '');
+            if (err.code === 'totp_required') {
+              const totpEl = $('si-totp');
+              if (totpEl && typeof totpEl.focus === 'function') totpEl.focus();
+            }
+          }
+        } catch (err) {
+          showNotice('error', err instanceof Error ? err.message : String(err));
+        } finally {
+          submitBtn.disabled = false;
+          submitBtn.textContent = t('signin_submit');
+        }
+      }
+
+      async function submitSignOut() {
+        const snapConn = getSnapshotConn();
+        if (!snapConn.baseUrl) return;
+        const btn = $('btn-sign-out');
+        btn.disabled = true;
+        clearNotice();
+        try {
+          const res = await client.call('sign_out', {
+            baseUrl: snapConn.baseUrl,
+            ...(snapConn.profile ? { profile: snapConn.profile } : {}),
+          });
+          if (!res || res.ok !== true) {
+            showNotice('error', res?.error?.message || 'Sign-out failed.');
+            return;
+          }
+          const sameTarget = (state.loadedBaseUrl || state.data?.base_url || '') === snapConn.baseUrl;
+          if (sameTarget && state.data) {
+            state.data.human_session = res.human_session || { signed_in: false, base_url: snapConn.baseUrl, user: null };
+          }
+          showNotice('ok', res.remote_revoked === false ? t('signout_local_only') : t('signout_ok'));
+          render();
+        } catch (err) {
+          showNotice('error', err instanceof Error ? err.message : String(err));
+        } finally {
+          btn.disabled = false;
+        }
+      }
+
+      async function runDecision(entryId, payload, snapConn = null) {
+        if (state.switching) return;
+        const conn = snapConn || getSnapshotConn();
+        const itemConsoleUrl = buildItemConsoleUrl(payload.item_id, conn.baseUrl);
+        if (HUMAN_ONLY_ACTIONS.has(payload.action) && !state.data?.human_session?.signed_in) {
+          openSignInDrawer(itemConsoleUrl);
+          showNotice('error', t('signin_needed_hint'), itemConsoleUrl);
+          return;
+        }
+
+        state.actingId = entryId;
+        clearNotice();
+        render();
+        try {
+          const res = await client.call('decide', {
+            ...payload,
+            ...(conn.profile ? { profile: conn.profile } : {}),
+            ...(conn.baseUrl ? { baseUrl: conn.baseUrl } : {}),
+          });
+          const sameTarget = (state.loadedBaseUrl || state.data?.base_url || '') === conn.baseUrl;
+          if (!res || res.ok !== true) {
+            const err = res?.error || {};
+            const codePrefix = err.code ? `[${err.code}] ` : '';
+            const consoleUrl = err.details?.console_url || itemConsoleUrl || state.data?.console_url || '';
+            if (err.code === 'session_expired' || err.details?.session_cleared) {
+              if (sameTarget && state.data && err.details?.session_cleared === true) {
+                state.data.human_session = { signed_in: false, base_url: conn.baseUrl, user: null };
+              }
+              if (sameTarget) openSignInDrawer(consoleUrl);
+              showNotice('error', `${codePrefix}${t('session_expired_hint')}`, consoleUrl);
+            } else if (err.code === 'person_decides' || err.code === 'sign_in_required' || err.details?.sign_in_required) {
+              if (sameTarget) openSignInDrawer(consoleUrl);
+              showNotice('error', `${codePrefix}${err.message || ''} ${t('person_decides_hint')}`.trim(), consoleUrl);
+            } else {
+              showNotice('error', `${codePrefix}${err.message || 'Decision failed.'}`, consoleUrl);
+            }
+          } else {
+            state.openDrawer = null;
+            if (sameTarget && res.human_session && state.data) state.data.human_session = res.human_session;
+            showNotice('ok', t('decided_ok'));
+            if (sameTarget) await loadInbox();
+          }
+        } catch (err) {
+          showNotice('error', err instanceof Error ? err.message : String(err));
+        } finally {
+          state.actingId = null;
+          render();
+        }
+      }
+
+      async function runGateApprove(gate, reason) {
+        state.actingId = gate.key;
+        clearNotice();
+        render();
+        try {
+          const res = await client.call('gate', {
+            action: 'approve',
+            branch: gate.branch,
+            ...(gate.repo_root ? { repo: gate.repo_root } : {}),
+            ...(gate.last_head_sha ? { head_sha: gate.last_head_sha } : {}),
+            ...(reason ? { reason } : {}),
+          });
+          if (!res || res.ok !== true) {
+            showNotice('error', res?.error?.message || 'Local gate approval failed.');
+          } else {
+            state.openDrawer = null;
+            showNotice('ok', t('gate_ok', gate.branch));
+            await loadInbox();
+          }
+        } catch (err) {
+          showNotice('error', err instanceof Error ? err.message : String(err));
+        } finally {
+          state.actingId = null;
+          render();
+        }
+      }
+
+      function buildItemLink(itemId) {
+        if (!itemId || !state.data?.base_url) return null;
+        const clean = String(state.data.base_url).replace(/\/+$/, '');
+        const url = `${clean}/console/items?item=${encodeURIComponent(itemId)}`;
+        return el('button', {
+          type: 'button',
+          class: 'ghost',
+          onclick: () => openExternal(url),
+        }, state.lang === 'zh' ? '详情' : 'Open');
+      }
+
+      function renderPlanCard(entry) {
+        const plan = entry.plan || {};
+        const item = entry.item || {};
+        const snapConn = getSnapshotConn();
+        const isActing = state.switching || state.actingId === entry.id;
+        const parsed = parseStructuredSummary(plan.problem_summary);
+        const drawerOpen = state.openDrawer && state.openDrawer.id === entry.id;
+        const prio = item.priority ? `P${item.priority}` : '';
+
+        const children = [
+          el('div', { class: 'card-meta' },
+            el('span', { class: 'badge is-plan' }, t('badge_plan')),
+            prio ? el('span', { class: `badge${item.priority === 1 ? ' is-alert' : ''}` }, prio) : null,
+            el('span', { class: 'mono-id' }, `${entry.item_id || ''} · v${plan.version || 1}`),
+            item.target_repo ? el('span', { class: 'mono-id' }, item.target_repo) : null,
+            el('span', { class: 'meta-right' },
+              relativeTime(entry.at),
+              buildItemLink(entry.item_id),
+            ),
+          ),
+          el('h3', { class: 'card-title' }, item.title || plan.plan_id || entry.id),
+        ];
+
+        if (parsed.lead) {
+          children.push(el('p', { class: 'card-summary' }, parsed.lead));
+        }
+        if (parsed.options.length > 0) {
+          children.push(el('div', { class: 'option-pills' },
+            parsed.options.map((opt) => el('div', { class: `option-item${opt.recommended ? ' is-rec' : ''}` },
+              opt.recommended ? el('span', { class: 'option-rec-tag' }, t('rec_prefix')) : null,
+              opt.text,
+            )),
+          ));
+        }
+        if (parsed.recommendation) {
+          const recText = /^(?:推荐|Recommend)/i.test(parsed.recommendation)
+            ? parsed.recommendation
+            : `${t('rec_prefix')}: ${parsed.recommendation}`;
+          children.push(el('div', { class: 'rec-callout' }, recText));
+        }
+        const files = Array.isArray(plan.proposed_files) ? plan.proposed_files : [];
+        if (files.length > 0) {
+          children.push(el('div', { class: 'file-list' },
+            files.slice(0, 6).map((f) => el('span', { class: 'file-chip' }, f)),
+            files.length > 6 ? el('span', { class: 'file-chip' }, `+${files.length - 6}`) : null,
+          ));
+        }
+
+        children.push(el('div', { class: 'card-actions' },
+          el('button', {
+            type: 'button',
+            disabled: isActing,
+            onclick: () => void runDecision(entry.id, { action: 'plan_approve', plan_id: plan.plan_id || entry.id, item_id: entry.item_id }, snapConn),
+          }, t('approve')),
+          el('button', {
+            type: 'button',
+            class: 'warn-quiet',
+            disabled: isActing,
+            onclick: () => {
+              state.openDrawer = drawerOpen && state.openDrawer.mode === 'revise' ? null : { id: entry.id, mode: 'revise' };
+              render();
+            },
+          }, t('revise')),
+          el('button', {
+            type: 'button',
+            class: 'danger-quiet',
+            disabled: isActing,
+            onclick: () => {
+              state.openDrawer = drawerOpen && state.openDrawer.mode === 'reject' ? null : { id: entry.id, mode: 'reject' };
+              render();
+            },
+          }, t('reject')),
+        ));
+
+        if (drawerOpen) {
+          const noteInput = el('textarea', { placeholder: t('note_placeholder') });
+          const cancelCheck = state.openDrawer.mode === 'reject'
+            ? el('input', { type: 'checkbox' })
+            : null;
+          children.push(el('div', { class: 'inline-drawer' },
+            noteInput,
+            el('div', { class: 'inline-drawer-foot' },
+              cancelCheck
+                ? el('label', { class: 'rec-check' }, cancelCheck, t('cancel_item'))
+                : el('span'),
+              el('div', { style: 'display:flex;gap:6px' },
+                el('button', {
+                  type: 'button',
+                  class: 'quiet',
+                  onclick: () => { state.openDrawer = null; render(); },
+                }, t('cancel')),
+                el('button', {
+                  type: 'button',
+                  class: state.openDrawer.mode === 'reject' ? 'danger-quiet' : '',
+                  disabled: isActing,
+                  onclick: () => void runDecision(entry.id, {
+                    action: state.openDrawer.mode === 'reject' ? 'plan_reject' : 'plan_revise',
+                    plan_id: plan.plan_id || entry.id,
+                    item_id: entry.item_id,
+                    note: noteInput.value.trim(),
+                    ...(cancelCheck ? { cancel_item: cancelCheck.checked } : {}),
+                  }, snapConn),
+                }, state.openDrawer.mode === 'reject' ? t('confirm_reject') : t('confirm_revise')),
+              ),
+            ),
+          ));
+        }
+
+        return el('article', { class: `card is-plan${entry.urgency === 0 ? ' is-urgent' : ''}` }, children);
+      }
+
+      function renderPrCard(entry) {
+        const pr = entry.pull_request || {};
+        const checks = entry.checks_summary || {};
+        const snapConn = getSnapshotConn();
+        const isActing = state.switching || state.actingId === entry.id;
+        const variants = Array.isArray(pr.ab_variants) ? pr.ab_variants : [];
+        const shortSha = pr.head_sha ? String(pr.head_sha).slice(0, 8) : '';
+
+        const children = [
+          el('div', { class: 'card-meta' },
+            el('span', { class: `badge ${entry.has_ab_choice ? 'is-ab' : 'is-pr'}` },
+              entry.has_ab_choice ? t('badge_ab') : t('badge_pr'),
+            ),
+            pr.status ? el('span', { class: 'badge' }, pr.status) : null,
+            el('span', { class: 'mono-id' }, `${pr.repo || ''} · ${pr.head_branch || ''}${shortSha ? ` @ ${shortSha}` : ''}`),
+            Number(checks.passed) > 0 ? el('span', { class: 'badge is-ok' }, t('checks_pass', checks.passed)) : null,
+            Number(checks.failed) > 0 ? el('span', { class: 'badge is-fail' }, t('checks_fail', checks.failed)) : null,
+            Number(checks.pending) > 0 ? el('span', { class: 'badge' }, t('checks_pend', checks.pending)) : null,
+            el('span', { class: 'meta-right' },
+              relativeTime(entry.at),
+              pr.url
+                ? el('button', { type: 'button', class: 'ghost', onclick: () => openExternal(pr.url) }, `PR #${pr.pr_number || ''}`)
+                : buildItemLink(entry.item_id),
+            ),
+          ),
+          el('h3', { class: 'card-title' }, pr.title || entry.item?.title || entry.id),
+        ];
+
+        if (pr.summary_solution || pr.summary_problem) {
+          children.push(el('p', { class: 'card-summary' }, pr.summary_solution || pr.summary_problem));
+        }
+
+        if (variants.length >= 2) {
+          children.push(el('div', { class: 'ab-grid' },
+            variants.map((v) => {
+              const selected = pr.selected_variant === v.key;
+              return el('div', { class: `ab-card${selected ? ' is-selected' : ''}` },
+                el('div', { class: 'ab-head' },
+                  el('span', {}, `${v.key}: ${v.label || v.key}`),
+                  el('button', {
+                    type: 'button',
+                    class: selected ? '' : 'quiet',
+                    disabled: isActing || selected,
+                    onclick: () => void runDecision(entry.id, {
+                      action: 'pr_select_variant',
+                      pr_id: pr.pr_id || entry.id,
+                      variant: v.key,
+                      ...(entry.item_id ? { item_id: entry.item_id } : {}),
+                    }, snapConn),
+                  }, selected ? t('selected_variant', v.key) : t('pick_variant', v.key)),
+                ),
+                v.summary ? el('p', { class: 'card-summary' }, v.summary) : null,
+              );
+            }),
+          ));
+        }
+
+        children.push(el('div', { class: 'card-actions' },
+          el('button', {
+            type: 'button',
+            disabled: isActing,
+            onclick: () => void runDecision(entry.id, {
+              action: 'pr_approve',
+              pr_id: pr.pr_id || entry.id,
+              ...(entry.item_id ? { item_id: entry.item_id } : {}),
+              ...(pr.head_sha ? { head_sha: pr.head_sha } : {}),
+            }, snapConn),
+          }, t('approve_sha')),
+          el('button', {
+            type: 'button',
+            class: 'quiet',
+            disabled: isActing || Number(checks.failed) > 0,
+            onclick: () => void runDecision(entry.id, {
+              action: 'pr_merge',
+              pr_id: pr.pr_id || entry.id,
+              ...(entry.item_id ? { item_id: entry.item_id } : {}),
+              ...(pr.head_sha ? { head_sha: pr.head_sha } : {}),
+            }, snapConn),
+          }, t('merge_pr')),
+        ));
+
+        return el('article', { class: 'card' }, children);
+      }
+
+      function renderAlertCard(entry) {
+        const alert = entry.alert || {};
+        const snapConn = getSnapshotConn();
+        const isActing = state.switching || state.actingId === entry.id;
+        const urgent = alert.urgency === 'urgent';
+
+        const children = [
+          el('div', { class: 'card-meta' },
+            el('span', { class: 'badge is-alert' }, urgent ? t('badge_alert_urgent') : t('badge_alert')),
+            alert.reason ? el('span', { class: 'badge' }, alert.reason) : null,
+            entry.chat?.title ? el('span', { class: 'mono-id' }, entry.chat.title) : null,
+            el('span', { class: 'meta-right' },
+              relativeTime(entry.at),
+              buildItemLink(entry.item_id),
+            ),
+          ),
+          el('h3', { class: 'card-title' }, entry.item?.title || alert.summary || entry.id),
+          alert.summary && entry.item?.title ? el('p', { class: 'card-summary' }, alert.summary) : null,
+          el('div', { class: 'card-actions' },
+            el('button', {
+              type: 'button',
+              disabled: isActing,
+              onclick: () => void runDecision(entry.id, {
+                action: 'alert_handle',
+                alert_id: alert.alert_id || entry.id,
+                item_id: entry.item_id,
+              }, snapConn),
+            }, t('handle_alert')),
+            entry.item_id ? el('button', {
+              type: 'button',
+              class: 'quiet',
+              disabled: isActing,
+              onclick: () => void runDecision(entry.id, {
+                action: 'item_close',
+                item_id: entry.item_id,
+                state: 'done',
+              }, snapConn),
+            }, t('mark_done')) : null,
+          ),
+        ];
+
+        return el('article', { class: `card${urgent ? ' is-urgent' : ''}` }, children);
+      }
+
+      function renderDueCard(entry) {
+        const item = entry.item || {};
+        const snapConn = getSnapshotConn();
+        const isActing = state.switching || state.actingId === entry.id;
+        const drawerOpen = state.openDrawer && state.openDrawer.id === entry.id;
+
+        const children = [
+          el('div', { class: 'card-meta' },
+            el('span', { class: 'badge is-due' }, t('badge_due')),
+            item.priority ? el('span', { class: 'badge' }, `P${item.priority}`) : null,
+            el('span', { class: 'mono-id' }, entry.item_id || entry.id),
+            item.target_repo ? el('span', { class: 'mono-id' }, item.target_repo) : null,
+            el('span', { class: 'meta-right' },
+              relativeTime(entry.at),
+              buildItemLink(entry.item_id || entry.id),
+            ),
+          ),
+          el('h3', { class: 'card-title' }, item.title || entry.id),
+          item.summary ? el('p', { class: 'card-summary' }, item.summary) : null,
+          el('div', { class: 'card-actions' },
+            el('button', {
+              type: 'button',
+              disabled: isActing,
+              onclick: () => void runDecision(entry.id, {
+                action: 'item_close',
+                item_id: entry.item_id || entry.id,
+                state: 'done',
+              }, snapConn),
+            }, t('mark_done')),
+            el('button', {
+              type: 'button',
+              class: 'quiet',
+              disabled: isActing,
+              onclick: () => {
+                state.openDrawer = drawerOpen ? null : { id: entry.id, mode: 'note' };
+                render();
+              },
+            }, t('add_note')),
+          ),
+        ];
+
+        if (drawerOpen) {
+          const noteInput = el('textarea', { placeholder: t('note_placeholder') });
+          children.push(el('div', { class: 'inline-drawer' },
+            noteInput,
+            el('div', { class: 'inline-drawer-foot' },
+              el('span'),
+              el('div', { style: 'display:flex;gap:6px' },
+                el('button', {
+                  type: 'button',
+                  class: 'quiet',
+                  onclick: () => { state.openDrawer = null; render(); },
+                }, t('cancel')),
+                el('button', {
+                  type: 'button',
+                  disabled: isActing,
+                  onclick: () => {
+                    const txt = noteInput.value.trim();
+                    if (!txt) { showNotice('error', t('note_required')); return; }
+                    void runDecision(entry.id, {
+                      action: 'item_note',
+                      item_id: entry.item_id || entry.id,
+                      note: txt,
+                    }, snapConn);
+                  },
+                }, t('send_note')),
+              ),
+            ),
+          ));
+        }
+
+        return el('article', { class: 'card' }, children);
+      }
+
+      function renderLocalGateCard(entry) {
+        const gate = entry.gate || {};
+        const isActing = state.switching || state.actingId === gate.key;
+        const findings = Array.isArray(gate.open_findings) ? gate.open_findings : [];
+        const held = gate.last_verdict === 'HELD_FOR_LEAD' || gate.last_verdict === 'CHANGES_REQUESTED';
+
+        const children = [
+          el('div', { class: 'card-meta' },
+            el('span', { class: 'badge is-gate' }, t('badge_gate')),
+            el('span', { class: `badge ${held ? 'is-fail' : 'is-ok'}` }, gate.last_verdict || 'PENDING'),
+            el('span', { class: 'mono-id' }, `${gate.repo_name} · ${gate.branch} · r${gate.round || 0}`),
+            gate.short_sha ? el('span', { class: 'mono-id' }, `@ ${gate.short_sha}`) : null,
+            el('span', { class: 'meta-right' }, relativeTime(gate.updated_at)),
+          ),
+          el('h3', { class: 'card-title' }, `${gate.repo_name} / ${gate.branch}`),
+        ];
+
+        if (findings.length > 0) {
+          children.push(el('ul', { class: 'findings-list' },
+            findings.slice(0, 5).map((f) => el('li', {},
+              el('span', { class: 'finding-loc' }, `[${f.id}] ${f.file}${f.line ? `:${f.line}` : ''}`),
+              f.message,
+            )),
+          ));
+        }
+
+        children.push(el('div', { class: 'card-actions' },
+          el('button', {
+            type: 'button',
+            disabled: isActing || !gate.needs_approval,
+            onclick: () => void runGateApprove(gate, 'approved_in_kiki_panel'),
+          }, t('approve_gate')),
+          gate.pr_url ? el('button', {
+            type: 'button',
+            class: 'quiet',
+            onclick: () => openExternal(gate.pr_url),
+          }, 'PR') : null,
+        ));
+
+        return el('article', { class: `card is-gate${gate.last_verdict === 'HELD_FOR_LEAD' ? ' is-urgent' : ''}` }, children);
+      }
+
+      function render() {
+        renderCounts();
+        renderProfilesAndMeta();
+        renderComposeRetryBar();
+
+        $('scope-mine').classList.toggle('is-active', state.scope === 'mine');
+        $('scope-all').classList.toggle('is-active', state.scope === 'all');
+        for (const tab of $('filter-strip').querySelectorAll('.filter-tab')) {
+          tab.classList.toggle('is-active', tab.dataset.filter === state.filter);
+        }
+
+        $('loading').hidden = !state.busy || Boolean(state.data);
+        if (!state.data) {
+          $('feed').hidden = true;
+          $('empty-card').hidden = true;
+          $('setup-card').hidden = true;
+          return;
+        }
+
+        const unconfigured = state.data.configured === false;
+        $('setup-card').hidden = !unconfigured;
+        if (unconfigured) {
+          $('setup-path').textContent = state.data.config_file || '~/.config/nb-hub/credentials.json';
+        }
+
+        const list = filteredEntries();
+        const feed = $('feed');
+        feed.replaceChildren();
+        for (const entry of list) {
+          if (entry.type === 'plan_approval') feed.append(renderPlanCard(entry));
+          else if (entry.type === 'pr_review') feed.append(renderPrCard(entry));
+          else if (entry.type === 'alert') feed.append(renderAlertCard(entry));
+          else if (entry.type === 'item_due') feed.append(renderDueCard(entry));
+          else if (entry.type === 'local_gate') feed.append(renderLocalGateCard(entry));
+        }
+
+        feed.hidden = list.length === 0;
+        $('empty-card').hidden = list.length > 0 || (unconfigured && state.filter !== 'local_gates');
+      }
+
+      async function loadBootstrap() {
+        const seq = ++state.loadSeq;
+        state.busy = true;
+        render();
+        try {
+          const reqProfile = state.explicitProfile;
+          const res = await client.call('bootstrap', {
+            scope: state.scope,
+            ...(reqProfile ? { profile: reqProfile } : {}),
+          });
+          if (seq !== state.loadSeq) return;
+          if (res && res.ok) {
+            state.data = res;
+            state.scope = res.scope || state.scope;
+            state.loadedProfile = res.profile || reqProfile || '';
+            state.loadedBaseUrl = res.base_url || '';
+          } else {
+            showNotice('error', res?.error?.message || 'Failed to load Subtext inbox.');
+          }
+        } catch (err) {
+          if (seq === state.loadSeq) showNotice('error', err instanceof Error ? err.message : String(err));
+        } finally {
+          if (seq === state.loadSeq) {
+            state.busy = false;
+            state.switching = false;
+            render();
+          }
+        }
+      }
+
+      async function loadInbox({ switching = false, profile = undefined } = {}) {
+        const seq = ++state.loadSeq;
+        const reqProfile = profile !== undefined ? profile : state.explicitProfile;
+        state.busy = true;
+        if (switching) {
+          state.switching = true;
+          state.openDrawer = null;
+          render();
+        }
+        $('btn-refresh').disabled = true;
+        try {
+          const res = await client.call('inbox', {
+            scope: state.scope,
+            type: 'all',
+            limit: 50,
+            include_local_gates: true,
+            ...(reqProfile ? { profile: reqProfile } : {}),
+          });
+          if (seq !== state.loadSeq) return;
+          if (res && res.ok) {
+            const prevBaseUrl = state.loadedBaseUrl;
+            state.data = res;
+            state.explicitProfile = reqProfile;
+            state.loadedProfile = res.profile || reqProfile || '';
+            state.loadedBaseUrl = res.base_url || '';
+            if (prevBaseUrl && state.loadedBaseUrl && prevBaseUrl !== state.loadedBaseUrl) {
+              closeSignInDrawer();
+            }
+          } else {
+            showNotice('error', res?.error?.message || 'Failed to refresh Subtext inbox.');
+          }
+        } catch (err) {
+          if (seq === state.loadSeq) showNotice('error', err instanceof Error ? err.message : String(err));
+        } finally {
+          if (seq === state.loadSeq) {
+            state.busy = false;
+            state.switching = false;
+            $('btn-refresh').disabled = false;
+            render();
+          }
+        }
+      }
+
+      function addOptionRow(label = '', summary = '', recommended = false) {
+        const container = $('q-options');
+        if (container.children.length >= 5) return;
+        const labelInput = el('input', { type: 'text', placeholder: t('opt_label_ph'), value: label });
+        const summaryInput = el('input', { type: 'text', placeholder: t('opt_summary_ph'), value: summary });
+        const recInput = el('input', { type: 'checkbox' });
+        recInput.checked = Boolean(recommended);
+        const row = el('div', { class: 'option-row' },
+          labelInput,
+          summaryInput,
+          el('label', { class: 'rec-check' }, recInput, t('opt_rec')),
+          el('button', { type: 'button', class: 'ghost', onclick: () => row.remove() }, '×'),
+        );
+        container.append(row);
+      }
+
+      function resetComposeForm() {
+        state.composeRetryItemId = '';
+        state.composeRetryConn = null;
+        $('q-title').value = '';
+        $('q-summary').value = '';
+        $('q-repo').value = '';
+        $('q-rec').value = '';
+        $('q-priority').value = '2';
+        $('q-options').replaceChildren();
+        addOptionRow();
+        addOptionRow();
+        renderComposeRetryBar();
+      }
+
+      async function submitCompose() {
+        const title = $('q-title').value.trim();
+        const problem_summary = $('q-summary').value.trim();
+        if (!title || !problem_summary) {
+          showNotice('error', t('title_required'));
+          return;
+        }
+        const options = [];
+        for (const row of $('q-options').querySelectorAll('.option-row')) {
+          const inputs = row.querySelectorAll('input');
+          const label = inputs[0]?.value.trim() || '';
+          const summary = inputs[1]?.value.trim() || '';
+          const recommended = Boolean(inputs[2]?.checked);
+          if (label && summary) options.push({ label, summary, ...(recommended ? { recommended: true } : {}) });
+        }
+        const targetConn = state.composeRetryConn || getSnapshotConn();
+        const submitBtn = $('btn-compose-submit');
+        submitBtn.disabled = true;
+        submitBtn.textContent = t('submitting');
+        clearNotice();
+        try {
+          const res = await client.call('queue', {
+            title,
+            problem_summary,
+            priority: Number($('q-priority').value) || 2,
+            ...(state.composeRetryItemId ? { item_id: state.composeRetryItemId } : {}),
+            ...(options.length > 0 ? { options } : {}),
+            ...($('q-rec').value.trim() ? { recommendation: $('q-rec').value.trim() } : {}),
+            ...($('q-repo').value.trim() ? { target_repo: $('q-repo').value.trim() } : {}),
+            ...(targetConn.profile ? { profile: targetConn.profile } : {}),
+            ...(targetConn.baseUrl ? { baseUrl: targetConn.baseUrl } : {}),
+          }, { timeoutMs: 45_000 });
+          if (res && res.ok) {
+            $('composer').hidden = true;
+            resetComposeForm();
+            showNotice('ok', t('queued_ok', res.item_id), res.console_url);
+            await loadInbox();
+          } else {
+            const retryId = res?.error?.details?.retry_with_item_id || res?.error?.details?.created_item_id || '';
+            if (retryId) {
+              state.composeRetryItemId = String(retryId);
+              state.composeRetryConn = targetConn;
+              renderComposeRetryBar();
+            }
+            showNotice('error', res?.error?.message || 'Failed to queue decision.');
+          }
+        } catch (err) {
+          showNotice('error', err instanceof Error ? err.message : String(err));
+        } finally {
+          submitBtn.disabled = false;
+          submitBtn.textContent = t('submit');
+        }
+      }
+
+      // Wire events
+      $('scope-mine').addEventListener('click', () => {
+        if (state.scope === 'mine') return;
+        state.scope = 'mine';
+        void loadInbox({ switching: true });
+      });
+      $('scope-all').addEventListener('click', () => {
+        if (state.scope === 'all') return;
+        state.scope = 'all';
+        void loadInbox({ switching: true });
+      });
+      $('profile-select').addEventListener('change', (ev) => {
+        const nextProfile = ev.target.value;
+        void loadInbox({ switching: true, profile: nextProfile });
+      });
+      $('btn-sign-in').addEventListener('click', () => {
+        if (!$('signin-drawer').hidden) {
+          closeSignInDrawer();
+        } else {
+          openSignInDrawer();
+        }
+      });
+      $('btn-sign-out').addEventListener('click', () => void submitSignOut());
+      $('btn-signin-close').addEventListener('click', () => closeSignInDrawer());
+      $('btn-signin-cancel').addEventListener('click', () => closeSignInDrawer());
+      $('signin-mode-password').addEventListener('click', () => setSignInMode('password'));
+      $('signin-mode-token').addEventListener('click', () => setSignInMode('token'));
+      $('btn-signin-submit').addEventListener('click', () => void submitSignIn());
+      $('btn-refresh').addEventListener('click', () => void loadInbox());
+      $('btn-compose').addEventListener('click', () => {
+        const box = $('composer');
+        box.hidden = !box.hidden;
+        if (!box.hidden && $('q-options').children.length === 0) resetComposeForm();
+        if (!box.hidden) {
+          renderComposeRetryBar();
+          $('q-title').focus();
+        }
+      });
+      $('btn-compose-close').addEventListener('click', () => { $('composer').hidden = true; });
+      $('btn-compose-cancel').addEventListener('click', () => {
+        $('composer').hidden = true;
+        resetComposeForm();
+      });
+      $('btn-compose-reset-retry').addEventListener('click', () => {
+        state.composeRetryItemId = '';
+        state.composeRetryConn = null;
+        renderComposeRetryBar();
+      });
+      $('btn-add-option').addEventListener('click', () => addOptionRow());
+      $('btn-compose-submit').addEventListener('click', () => void submitCompose());
+      $('btn-copy-setup').addEventListener('click', async () => {
+        const ok = await KikiPanelKit.copyTextSafe($('setup-cmd').textContent || '');
+        if (ok) {
+          $('btn-copy-setup').textContent = t('copied');
+          setTimeout(() => { $('btn-copy-setup').textContent = t('copy'); }, 1500);
+        }
+      });
+
+      for (const tab of $('filter-strip').querySelectorAll('.filter-tab')) {
+        tab.addEventListener('click', () => {
+          state.filter = tab.dataset.filter || 'all';
+          render();
+        });
+      }
+
+      applyStaticLocale();
+      if (typeof window !== 'undefined' && typeof window.__SUBTEXT_TEST_BRIDGE__ === 'function') {
+        void loadBootstrap();
+      }
+    })();
+  </script>
+</body>
+</html>
