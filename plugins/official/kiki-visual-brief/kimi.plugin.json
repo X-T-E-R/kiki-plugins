@@ -1,0 +1,453 @@
+{
+  "name": "kiki-visual-brief",
+  "version": "0.4.3",
+  "description": "Deterministic BriefMark (MDX/Markdown) to offline visual brief compiler with 8 heterogeneous structural shells, auto content routing, OKLCH surface contrast solver, epistemic/arithmetic claim gates, Playwright poster gate, and sandboxed Studio panel.",
+  "author": "Kiki",
+  "license": "MIT",
+  "homepage": "https://github.com/X-T-E-R/kiki-plugins/tree/main/plugins/official/kiki-visual-brief",
+  "icon": "./icon.svg",
+  "systemPrompt": "Use `brief_catalog` to inspect the 8 heterogeneous structural shells, auto-routing policy, legacy aliases, and BriefMark components. Author concise `.brief.mdx` briefs and compile in-memory with `brief_compile` or render gated `@3x/@2x` poster PNGs directly with `brief_render` (which directly returns both the rendered poster image and its `image_path` / `poster_png` address). Users can open the live Studio panel with `/brief-studio`.",
+  "interface": {
+    "displayName": "Visual Brief Studio",
+    "shortDescription": "BriefMark compiler with 8 heterogeneous structural shells, auto routing, and sandboxed Studio",
+    "developerName": "Kiki",
+    "localization": {
+      "en": {
+        "displayName": "Visual Brief Studio",
+        "shortDescription": "BriefMark compiler with 8 heterogeneous structural shells, auto routing, and sandboxed Studio"
+      },
+      "zh-CN": {
+        "displayName": "简报工坊",
+        "shortDescription": "BriefMark 异构简报编译器、8 套宏观结构壳层、自动选壳与沙箱预览工作台"
+      }
+    }
+  },
+  "x-kiki": {
+    "engines": {
+      "kiki": "^0.4.3"
+    },
+    "entry": "./entry.mjs",
+    "permissions": {
+      "fs": "workspace",
+      "exec": [
+        "python"
+      ],
+      "uiPanel": true
+    },
+    "panels": [
+      {
+        "schemaVersion": 1,
+        "id": "studio",
+        "label": "Visual Brief Studio",
+        "slot": "workspace",
+        "path": "./panel.html"
+      }
+    ],
+    "settings": {
+      "schemaVersion": 1,
+      "schema": {
+        "type": "object",
+        "properties": {
+          "defaultTheme": {
+            "type": "string",
+            "title": "Default Brief Shell",
+            "description": "Fallback shell policy when BriefMark frontmatter omits theme (recommended: auto, which routes by content across all 8 heterogeneous shells). Also accepts 15 backward-compatible legacy aliases.",
+            "default": "auto",
+            "enum": [
+              "auto",
+              "swiss-ink-grid",
+              "broadsheet-gazette",
+              "folio-marginalia",
+              "tactile-synth-deck",
+              "zine-neobrutal",
+              "cyanotype-plate",
+              "atelier-monograph",
+              "nocturnal-obsidian",
+              "swiss-cold",
+              "swiss",
+              "slate",
+              "stripe-editorial",
+              "nyt-broadsheet",
+              "ft-salmon",
+              "economist",
+              "tufte-academic",
+              "sspai-brief",
+              "blueprint",
+              "atelier-magazine",
+              "apple-keynote",
+              "linear-dark",
+              "darkroom",
+              "bloomberg"
+            ],
+            "localizations": {
+              "zh-CN": {
+                "title": "默认简报壳层",
+                "description": "当 BriefMark frontmatter 未显式指定 theme 时的默认解析策略（推荐 auto，按内容路由到 8 套异构壳层）。兼容旧主题别名。"
+              }
+            }
+          },
+          "defaultLayout": {
+            "type": "string",
+            "title": "Default Poster Layout",
+            "description": "auto chooses sheet (740px @2x) or compact (460px @3x) based on ::left::/::right:: and content density.",
+            "default": "auto",
+            "enum": [
+              "auto",
+              "compact",
+              "sheet"
+            ],
+            "localizations": {
+              "zh-CN": {
+                "title": "默认画幅布局",
+                "description": "auto 会根据是否存在 ::left::/::right:: 自动选择 sheet (740px @2x) 或 compact (460px @3x)。"
+              }
+            }
+          }
+        }
+      }
+    },
+    "tools": [
+      {
+        "schemaVersion": 1,
+        "name": "brief_catalog",
+        "description": "Inspect the 8 heterogeneous structural shells, auto-routing policy, legacy alias map, BriefMark component catalog, and starter presets without reading disk.",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "section": {
+              "type": "string",
+              "enum": [
+                "all",
+                "themes",
+                "components",
+                "presets"
+              ],
+              "default": "all",
+              "description": "Catalog section to return (default: all)."
+            },
+            "query": {
+              "type": "string",
+              "maxLength": 120,
+              "description": "Optional case-insensitive keyword filter across shell IDs, variants, legacy aliases, components, and use cases."
+            }
+          }
+        },
+        "accesses": [],
+        "concurrencySafe": true,
+        "disclosure": "deferred"
+      },
+      {
+        "schemaVersion": 1,
+        "name": "brief_compile",
+        "description": "Compile in-memory BriefMark (.brief.mdx / .brief.md) or legacy v0.3 JSON text into a 100% offline self-contained HTML brief using one of the 8 heterogeneous structural shells. Performs no filesystem I/O.",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "source"
+          ],
+          "properties": {
+            "source": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 262144,
+              "description": "BriefMark markdown/MDX source text (with YAML frontmatter and fenced/colon components) or legacy v0.3 JSON manifest string."
+            },
+            "theme": {
+              "type": "string",
+              "enum": [
+                "auto",
+                "swiss-ink-grid",
+                "broadsheet-gazette",
+                "folio-marginalia",
+                "tactile-synth-deck",
+                "zine-neobrutal",
+                "cyanotype-plate",
+                "atelier-monograph",
+                "nocturnal-obsidian",
+                "swiss-cold",
+                "swiss",
+                "slate",
+                "stripe-editorial",
+                "nyt-broadsheet",
+                "ft-salmon",
+                "economist",
+                "tufte-academic",
+                "sspai-brief",
+                "blueprint",
+                "atelier-magazine",
+                "apple-keynote",
+                "linear-dark",
+                "darkroom",
+                "bloomberg"
+              ],
+              "description": "Optional shell override (auto, one of the 8 core shells, or a legacy alias). Literal \"auto\" forces content classification even over frontmatter."
+            },
+            "variant": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40,
+              "description": "Optional paper/finish variant valid for the resolved shell (e.g. signal, salmon, song, alloy, two-ink, prussian, ivory, obsidian)."
+            },
+            "accentHue": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 360,
+              "description": "Optional OKLCH accent hue override in degrees [0, 360] (360 normalizes to 0); contrast-verified automatically on every shell surface."
+            },
+            "layout": {
+              "type": "string",
+              "enum": [
+                "auto",
+                "compact",
+                "sheet"
+              ],
+              "description": "Optional layout override (compact 460px or sheet 740px)."
+            },
+            "return_html": {
+              "type": "boolean",
+              "default": true,
+              "description": "When true (default), includes compiled offline HTML in the output; set false for dry-run validation and routing diagnostics only."
+            }
+          }
+        },
+        "accesses": [],
+        "concurrencySafe": true,
+        "disclosure": "inline"
+      },
+      {
+        "schemaVersion": 1,
+        "name": "brief_render",
+        "description": "Compile a workspace BriefMark (.brief.mdx / .brief.md / .md / .json) or HTML file to an offline HTML brief, render the gated poster PNG (compact 460px @3x or sheet 740px @2x) via bundled Playwright render_brief.py, and directly return both the rendered image and its image_path / poster_png file path.",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "input_path",
+            "output_html",
+            "poster_out"
+          ],
+          "properties": {
+            "input_path": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Workspace file path to the input .brief.mdx, .brief.md, .md, .json, or .html brief."
+            },
+            "output_html": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Workspace destination path for the compiled 100% offline .html brief."
+            },
+            "poster_out": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Workspace destination path for the rendered .poster.png image."
+            },
+            "theme": {
+              "type": "string",
+              "enum": [
+                "auto",
+                "swiss-ink-grid",
+                "broadsheet-gazette",
+                "folio-marginalia",
+                "tactile-synth-deck",
+                "zine-neobrutal",
+                "cyanotype-plate",
+                "atelier-monograph",
+                "nocturnal-obsidian",
+                "swiss-cold",
+                "swiss",
+                "slate",
+                "stripe-editorial",
+                "nyt-broadsheet",
+                "ft-salmon",
+                "economist",
+                "tufte-academic",
+                "sspai-brief",
+                "blueprint",
+                "atelier-magazine",
+                "apple-keynote",
+                "linear-dark",
+                "darkroom",
+                "bloomberg"
+              ],
+              "description": "Optional shell override (auto, 8 core shells, or 15 legacy aliases). Requires BriefMark or JSON source, not precompiled HTML."
+            },
+            "variant": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40,
+              "description": "Optional paper/finish variant valid for the resolved shell. Requires BriefMark or JSON source."
+            },
+            "accentHue": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 360,
+              "description": "Optional OKLCH accent hue override in degrees [0, 360]. Requires BriefMark or JSON source."
+            },
+            "layout": {
+              "type": "string",
+              "enum": [
+                "auto",
+                "compact",
+                "sheet"
+              ],
+              "default": "auto",
+              "description": "Poster layout contract (auto, compact, or sheet)."
+            },
+            "must_cover": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "maxItems": 24,
+              "description": "Required terms/entities that must appear visibly unclipped on #poster-card."
+            },
+            "poster_only": {
+              "type": "boolean",
+              "default": true,
+              "description": "Skip 390px/1280px HTML deep-read captures when delivering poster PNG only (default: true)."
+            },
+            "require_screenshots": {
+              "type": "boolean",
+              "default": false,
+              "description": "Require at least one valid embedded screenshot image in the brief."
+            },
+            "return_image": {
+              "type": "boolean",
+              "default": true,
+              "description": "When true (default), directly attaches the rendered poster PNG image alongside its image_path and gate receipt in the tool result."
+            }
+          }
+        },
+        "accesses": [
+          {
+            "kind": "file",
+            "operation": "read",
+            "path": "$.input_path"
+          },
+          {
+            "kind": "file",
+            "operation": "write",
+            "path": "$.output_html"
+          },
+          {
+            "kind": "file",
+            "operation": "write",
+            "path": "$.poster_out"
+          }
+        ],
+        "concurrencySafe": false,
+        "disclosure": "inline"
+      }
+    ],
+    "guiSlots": [
+      {
+        "slot": "composer-toolbar",
+        "pluginId": "kiki-visual-brief",
+        "id": "brief-studio-toolbar",
+        "label": {
+          "default": "Brief Studio",
+          "en": "Brief Studio",
+          "zh": "简报工坊"
+        },
+        "tooltip": {
+          "default": "Open Visual Brief Studio for live BriefMark editing and 8 structural shells preview",
+          "en": "Open Visual Brief Studio for live BriefMark editing and 8 structural shells preview",
+          "zh": "在右侧宽舞台打开简报工坊，实时编写 BriefMark 并切换 8 套异构结构壳层"
+        },
+        "icon": "file-text",
+        "tone": "neutral",
+        "order": 36,
+        "action": {
+          "kind": "open_plugin_panel",
+          "panelId": "studio"
+        }
+      },
+      {
+        "slot": "slash-command",
+        "pluginId": "kiki-visual-brief",
+        "id": "brief-studio-slash",
+        "icon": "file-text",
+        "command": "brief-studio",
+        "description": {
+          "default": "Open the live Visual Brief Studio panel",
+          "en": "Open the live Visual Brief Studio panel",
+          "zh": "打开简报工坊实时双栏预览面板"
+        },
+        "needsSession": false,
+        "action": {
+          "kind": "open_plugin_panel",
+          "panelId": "studio"
+        }
+      },
+      {
+        "slot": "tool-card-renderer",
+        "pluginId": "kiki-visual-brief",
+        "id": "brief-tool-card",
+        "icon": "file-text",
+        "toolNames": [
+          "brief_compile",
+          "brief_render",
+          "brief_catalog"
+        ],
+        "actionVerb": {
+          "default": "Visual Brief",
+          "en": "Visual Brief",
+          "zh": "简报编译"
+        },
+        "targetFieldPath": "args.poster_out",
+        "summaryFields": [
+          {
+            "label": {
+              "default": "Shell",
+              "en": "Shell",
+              "zh": "壳层"
+            },
+            "sourcePath": "args.theme",
+            "format": "badge"
+          },
+          {
+            "label": {
+              "default": "Variant",
+              "en": "Variant",
+              "zh": "材质"
+            },
+            "sourcePath": "args.variant",
+            "format": "badge"
+          },
+          {
+            "label": {
+              "default": "Layout",
+              "en": "Layout",
+              "zh": "布局"
+            },
+            "sourcePath": "args.layout",
+            "format": "badge"
+          },
+          {
+            "label": {
+              "default": "Image",
+              "en": "Image",
+              "zh": "图片地址"
+            },
+            "sourcePath": "args.poster_out",
+            "format": "file-path"
+          },
+          {
+            "label": {
+              "default": "Input",
+              "en": "Input",
+              "zh": "源稿"
+            },
+            "sourcePath": "args.input_path",
+            "format": "file-path"
+          }
+        ],
+        "detailFields": []
+      }
+    ]
+  }
+}

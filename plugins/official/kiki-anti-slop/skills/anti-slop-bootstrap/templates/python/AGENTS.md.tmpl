@@ -1,0 +1,24 @@
+# AGENTS.md
+
+Prefer authoritative configuration (`pyproject.toml`) over duplicating rule lists here.
+
+## Commands
+
+- `ruff check .` — lint (includes `BLE`, `TRY`, `B`, `UP`, `SIM`, `RUF`, `ASYNC`).
+- `uv run --python 3.12 python tools/anti_slop src/ tests/` — zero-dependency AST anti-slop gate (supports `--diff <base>`, `--generate-baseline`, `review --base <base>`).
+- `pyright` (or `ty check`) — strict static type verification.
+- `pytest` (or `uv run --python 3.12 python -m unittest discover -s tests`) — test suite with warnings as errors.
+
+## Repository Map (Task -> Shared Module)
+
+| Task | Shared Owner | Notes |
+| --- | --- | --- |
+| Domain package root | `src/{{PYTHON_PACKAGE}}/` | Typed domain models and core behavior. |
+| Vendored AST anti-slop linter | `tools/anti_slop/` | Unmodified MIT `TinyFrontier/anti-slop-py`; excluded from project lints. |
+| Tests | `tests/` | Test real seams via dependency injection; avoid `mock.patch` on internal imports. |
+
+## Contracts & Guardrails
+
+- Never swallow errors with bare `except: pass` or blind `except Exception:`.
+- Do not silence type checkers with `Any`, chained `cast(...)`, or bare `# type: ignore` (every necessary `cast` or typed ignore requires an adjacent `# SAFETY: <invariant>` comment).
+- Never weaken assertions or edit golden fixtures to force green tests.

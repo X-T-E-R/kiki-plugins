@@ -1,0 +1,75 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "{{PACKAGE_NAME}}"
+version = "0.1.0"
+description = "Strict anti-slop Python project."
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = [
+  "pyright>=1.1.390",
+  "pytest>=8.3.0",
+  "ruff>=0.15.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/{{PYTHON_PACKAGE}}"]
+
+# Distilled from pydantic/pydantic, fastapi/fastapi, astral-sh/uv, and TinyFrontier/anti-slop-py.
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+extend-exclude = ["tools/anti_slop"]
+
+[tool.ruff.lint]
+select = [
+  "E",      # pycodestyle errors
+  "F",      # Pyflakes
+  "I",      # isort
+  "UP",     # pyupgrade
+  "B",      # flake8-bugbear
+  "BLE",    # flake8-blind-except (blocks blind `except Exception:`)
+  "TRY",    # tryceratops (error-handling discipline)
+  "SIM",    # flake8-simplify
+  "RUF",    # Ruff-specific rules
+  "ASYNC",  # flake8-async
+  "C4",     # flake8-comprehensions
+  "PIE",    # flake8-pie
+  "PERF",   # Perflint
+  "T10",    # flake8-debugger
+]
+# Hand B009/B010 over to anti-slop-py per upstream coexistence guide; keep TRY003 ergonomic.
+ignore = ["E501", "TRY003", "B009", "B010"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["TRY002", "TRY004", "BLE001"]
+
+[tool.pyright]
+pythonVersion = "3.12"
+typeCheckingMode = "strict"
+include = ["src", "tests"]
+exclude = ["tools/anti_slop", ".venv"]
+reportUnnecessaryTypeIgnoreComment = "error"
+
+[tool.ty.environment]
+python-version = "3.12"
+root = ["./src", "./tests"]
+
+[tool.ty.terminal]
+error-on-warning = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+strict = true
+filterwarnings = ["error"]
+
+# Vendored MIT TinyFrontier/anti-slop-py (zero runtime dependencies, Python 3.12+).
+[tool.anti-slop]
+include = ["src", "tests"]
+exclude = [".venv/**", "**/__pycache__/**", "tools/anti_slop/**"]
+preset = "recommended"

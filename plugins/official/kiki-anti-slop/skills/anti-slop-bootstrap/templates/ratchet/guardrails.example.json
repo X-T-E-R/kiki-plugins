@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "enabled": true,
+  "rules": [
+    {
+      "id": "project/no-raw-sql-interpolation",
+      "action": "block",
+      "include": ["src/**/*.ts", "src/**/*.tsx", "src/**/*.js"],
+      "exclude": ["**/*.test.*", "**/*.spec.*"],
+      "scope": "added",
+      "match": {
+        "regex": "\\b(?:query|execute)\\s*\\(\\s*`[^`]*\\$\\{",
+        "notContainsLiterals": ["SQL_SAFE"]
+      },
+      "message": "Avoid interpolating variables directly into SQL template strings.",
+      "fix": "Pass parameterized placeholders ($1, ?) and a separate values array."
+    },
+    {
+      "id": "project/no-relative-vi-mock",
+      "action": "warn",
+      "include": ["**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts"],
+      "scope": "added",
+      "match": {
+        "regex": "\\bvi\\.mock\\s*\\(\\s*['\"]\\.\\.?/"
+      },
+      "message": "Mocking internal relative modules hides real wiring regressions.",
+      "fix": "Exercise real module wiring or inject a clean boundary fake."
+    }
+  ]
+}

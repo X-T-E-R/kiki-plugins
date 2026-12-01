@@ -1,0 +1,55 @@
+[package]
+name = "{{RUST_CRATE}}"
+version = "0.1.0"
+edition = "2024"
+description = "Strict anti-slop Rust crate."
+
+# Distilled from oxc-project/oxc/Cargo.toml and biomejs/biome/Cargo.toml.
+[lints.rust]
+ambiguous_negative_literals = "warn"
+dead_code = "warn"
+explicit_outlives_requirements = "warn"
+non_ascii_idents = "warn"
+redundant_lifetimes = "warn"
+trivial_numeric_casts = "warn"
+unit_bindings = "warn"
+unsafe_op_in_unsafe_fn = "warn"
+unused_import_braces = "warn"
+unused_lifetimes = "warn"
+unused_macro_rules = "warn"
+unused_unsafe = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+# High-signal restriction & anti-slop rules (Oxc + Biome)
+allow_attributes = "deny"
+clone_on_ref_ptr = "warn"
+dbg_macro = "warn"
+empty_drop = "warn"
+empty_enum_variants_with_brackets = "warn"
+empty_structs_with_brackets = "warn"
+format_push_string = "warn"
+get_unwrap = "warn"
+infinite_loop = "warn"
+rc_buffer = "warn"
+rc_mutex = "warn"
+rest_pat_in_fully_bound_structs = "warn"
+todo = "warn"
+try_err = "warn"
+undocumented_unsafe_blocks = "warn"
+unimplemented = "warn"
+unnecessary_safety_comment = "warn"
+unused_result_ok = "warn"
+unwrap_used = "warn"
+
+# Proven low-noise pedantic allows (Oxc / Biome)
+doc_markdown = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+similar_names = "allow"
+struct_excessive_bools = "allow"
+too_many_lines = "allow"

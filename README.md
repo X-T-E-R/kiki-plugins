@@ -32,6 +32,8 @@ Voice needs a Kiki Host with plugin dependencies and the Media and messages APIs
 | QQ (`kiki-qq`) | An official QQ Bot account or a OneBot 11 endpoint. |
 | Mail (`kiki-mail`) | An IMAP/SMTP account for direct mail or an Open Archiver URL and read-only key for archives. |
 | Desktop Pet (`kiki-pet`) | Local desktop companion that reacts to Kiki tasks and imports local or public Codex pet packs (`GPL-3.0-or-later`). |
+| Anti-Slop (`kiki-anti-slop`) | Zero-dependency edit guardrails, multi-stack 0->1 strict scaffolds, merge-base diff ratchet, `/deslop`, and opt-in review harness (default `off`). See [Anti-Slop](plugins/official/kiki-anti-slop/README.md). |
+| Visual Brief Studio (`kiki-visual-brief`) | Offline BriefMark compiler with 8 heterogeneous structural shells, OKLCH contrast solver, claim gates, and live Studio panel (`brief_render` adds Playwright poster export). See [Visual Brief Studio](plugins/official/kiki-visual-brief/README.md). |
 
 The two Moonshot entries are **author-hosted references**, not mirrored source in this repository. Their original license and external daemon/service requirements apply. The three community entries keep pinned author commits; their Claude-plugin import compatibility is marked unverified, so inspect Kiki's unsupported-contribution diagnostics before enabling them.
 

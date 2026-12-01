@@ -1,0 +1,23 @@
+# AGENTS.md
+
+Prefer authoritative configuration (`Cargo.toml` `[lints.rust]` and `[lints.clippy]`) over duplicating lint lists here.
+
+## Commands
+
+- `cargo clippy --all-targets -- -D warnings` — strict lint gate (pedantic + Oxc/Biome restriction subset).
+- `cargo test` — unit and integration tests.
+- `cargo fmt --check` — formatting verification.
+
+## Repository Map (Task -> Shared Module)
+
+| Task | Shared Owner | Notes |
+| --- | --- | --- |
+| Core library API | `src/lib.rs` | Keep domain logic here with explicit `Result` error types. |
+| Binary entrypoint | `src/main.rs` | Thin CLI/bootstrap layer delegating to `src/lib.rs`. |
+
+## Contracts & Guardrails
+
+- Prefer `#[expect(clippy::..., reason = "...")]` over `#[allow(...)]` (`allow_attributes = "deny"`).
+- Do not ship `dbg!()`, `todo!()`, `unimplemented!()`, or unchecked `.unwrap()` on production paths.
+- State public contracts in `///` rustdoc and safety invariants in `// SAFETY:` comments; delete comments that narrate control flow or history.
+- Never alter golden snapshots or weaken assertions to pass a failing test.

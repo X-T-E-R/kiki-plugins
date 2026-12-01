@@ -1,0 +1,26 @@
+# AGENTS.md
+
+Prefer authoritative configuration (`tsconfig.json`, `oxlint.config.ts`, `knip.json`, `package.json`) over copying rule lists or versions into this file.
+
+## Commands
+
+- `pnpm run typecheck` — strict TypeScript check (`noUncheckedIndexedAccess`, `verbatimModuleSyntax`).
+- `pnpm run lint` — Oxlint type-aware + `quality/*` + 9 `react-you-might-not-need-an-effect` rules + test hygiene.
+- `pnpm run knip` — production reachability check (`knip --production`, catches unmounted components only imported by tests).
+- `pnpm run test` — React render & behavior tests.
+- `pnpm run check` — full gate before finishing any change.
+
+## Repository Map (Task -> Shared Module)
+
+| Task | Shared Owner | Notes |
+| --- | --- | --- |
+| Browser mount root | `src/main.tsx` | Production entrypoint for `knip --production`; every live view must be reachable here. |
+| Root application shell | `src/App.tsx` | Compute derived state during render; reserve `useEffect` for external system sync. |
+| Automated verification | `test/` | Test real components and flows; no internal relative mocks or fixed sleeps. |
+
+## Contracts & Guardrails
+
+- Compute derived UI values directly during render instead of syncing state inside `useEffect`.
+- Never silence TypeScript or Oxlint with `as unknown as`, `as any`, or unexplained disables.
+- Never alter golden fixtures or weaken assertions to make a failing check pass.
+- Record intentional subsystem shortcuts under `## Deliberate Approximations` in that subtree's `AGENTS.md`.

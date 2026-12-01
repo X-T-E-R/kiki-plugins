@@ -666,6 +666,80 @@
       }
     },
     {
+      "id": "kiki-anti-slop",
+      "tier": "official",
+      "displayName": "Kiki Anti-Slop",
+      "version": "0.3.0",
+      "description": "Fail-open code anti-slop edit guardrails, multi-stack 0->1 strict scaffolds, merge-base diff ratchet, /deslop cleanup command, and an opt-in independent review & stop-claim harness (default off).",
+      "keywords": [
+        "anti-slop",
+        "guardrails",
+        "lint",
+        "oxlint",
+        "knip",
+        "ruff",
+        "clippy",
+        "deslop",
+        "review-harness"
+      ],
+      "author": "Kiki",
+      "license": "MIT",
+      "source": "./official/kiki-anti-slop",
+      "homepage": "https://github.com/X-T-E-R/kiki-plugins/tree/main/plugins/official/kiki-anti-slop",
+      "localizations": {
+        "zh": {
+          "description": "编辑前防 Slop 温和护栏、多技术栈 0->1 严格脚手架、存量仓 merge-base 增量棘轮、/deslop 清理命令与默认关闭的可选独立审稿/防致幻纪律网。",
+          "keywords": [
+            "反slop",
+            "代码护栏",
+            "脚手架",
+            "lint",
+            "deslop",
+            "审稿门禁"
+          ]
+        }
+      }
+    },
+    {
+      "id": "kiki-visual-brief",
+      "tier": "official",
+      "displayName": "Visual Brief Studio",
+      "version": "0.4.3",
+      "description": "Deterministic BriefMark (MDX/Markdown) to 100% offline visual brief compiler with 8 heterogeneous structural shells, auto content routing, OKLCH contrast solver, epistemic/arithmetic claim gates, Playwright poster gate, and live Studio panel.",
+      "keywords": [
+        "visual-brief",
+        "briefmark",
+        "poster",
+        "mdx",
+        "offline-html",
+        "studio",
+        "oklch"
+      ],
+      "author": "Kiki",
+      "license": "MIT",
+      "relevance": {
+        "fileGlobs": [
+          "**/*.brief.mdx",
+          "**/*.brief.md"
+        ]
+      },
+      "source": "./official/kiki-visual-brief",
+      "homepage": "https://github.com/X-T-E-R/kiki-plugins/tree/main/plugins/official/kiki-visual-brief",
+      "localizations": {
+        "zh": {
+          "description": "确定性 BriefMark（MDX/Markdown）离线视觉简报编译器，内置 8 套异构结构壳层、自动选壳、OKLCH 对比度求解、稀缺性与算术一致性校验、Playwright 海报门禁及实时简报工坊面板。",
+          "keywords": [
+            "视觉简报",
+            "海报",
+            "简报工坊",
+            "briefmark",
+            "离线HTML",
+            "排版"
+          ]
+        }
+      }
+    },
+    {
       "id": "kimi-datasource",
       "tier": "official",
       "displayName": "Kimi Datasource",

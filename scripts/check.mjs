@@ -49,12 +49,14 @@ async function checkPackages(){
   }
   if(!selected||packages.some(p=>p.source.startsWith('./official/')))run('scripts/build-media.mjs',['--check']);
   run('scripts/sync-panel-kit.mjs',['--check']);
-  for(const id of ['kiki-extract','kiki-office','kiki-media','kiki-bilibili','kiki-voice','kiki-qq','kiki-phone','kiki-everything','kiki-cua','kiki-uu-remote','kiki-cloud-runner'])if(!selected||selected===id)run(`plugins/official/${id}/scripts/sync-manifest.mjs`,['--check']);
+  for(const id of ['kiki-extract','kiki-office','kiki-media','kiki-bilibili','kiki-voice','kiki-qq','kiki-phone','kiki-everything','kiki-cua','kiki-uu-remote','kiki-cloud-runner','kiki-visual-brief'])if(!selected||selected===id)run(`plugins/official/${id}/scripts/sync-manifest.mjs`,['--check']);
   if(!selected||selected==='kiki-everything')run('--test',['--test-timeout=15000','plugins/official/kiki-everything/test/everything.test.mjs']);
   if(!selected||selected==='kiki-relay')run('--test',['--test-timeout=15000','test/relay.test.mjs']);
   if(!selected||selected==='kiki-cua')run('--test',['--test-timeout=30000','plugins/official/kiki-cua/test/cua.test.mjs']);
   if(!selected||selected==='kiki-uu-remote')run('--test',['--test-timeout=30000','plugins/official/kiki-uu-remote/test/uu-remote.test.mjs']);
   if(!selected||selected==='kiki-cloud-runner')run('--test',['--test-timeout=30000','plugins/official/kiki-cloud-runner/test/cloud-runner.test.mjs']);
+  if(!selected||selected==='kiki-anti-slop')run('--test',['--test-timeout=30000','plugins/official/kiki-anti-slop/test/guardrail.test.mjs','plugins/official/kiki-anti-slop/test/review-harness.test.mjs','plugins/official/kiki-anti-slop/test/bootstrap.test.mjs']);
+  if(!selected||selected==='kiki-visual-brief')run('--test',['--test-timeout=30000','plugins/official/kiki-visual-brief/test/visual-brief.test.mjs']);
   if(!selected||selected==='kiki-bilibili')run('--test',['plugins/official/kiki-bilibili/test/bilibili.test.mjs']);
   if(!selected||selected==='kiki-voice')run('--test',['plugins/official/kiki-voice/test/voice.test.mjs']);
   if(!selected||selected==='kiki-phone')run('--test',['plugins/official/kiki-phone/test/phone.test.mjs']);

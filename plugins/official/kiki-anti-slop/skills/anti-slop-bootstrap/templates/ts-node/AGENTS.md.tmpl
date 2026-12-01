@@ -1,0 +1,25 @@
+# AGENTS.md
+
+Prefer authoritative configuration (`tsconfig.json`, `oxlint.config.ts`, `knip.json`, `package.json`) over copying rule lists or versions into this file.
+
+## Commands
+
+- `pnpm run typecheck` — strict TypeScript verification (`noUncheckedIndexedAccess`, `verbatimModuleSyntax`).
+- `pnpm run lint` — Oxlint type-aware + anti-slop `quality/*` + test-hygiene checks (binary errors, zero warnings).
+- `pnpm run knip` — production reachability check (`knip --production`, catches test-only orphan code).
+- `pnpm run test` — Node 24 test suite (`node --test`).
+- `pnpm run check` — full gate before finishing any change.
+
+## Repository Map (Task -> Shared Module)
+
+| Task | Shared Owner | Notes |
+| --- | --- | --- |
+| Public entrypoint & domain exports | `src/index.ts` | Production root for `knip --production`; wire new features here. |
+| Automated verification | `test/` | Test real module wiring; no internal relative mocks or fixed sleeps. |
+
+## Contracts & Guardrails
+
+- Validate untrusted inputs at boundaries; never silence TypeScript with `as unknown as`, `as any`, or unexplained lint disables.
+- Never alter golden fixtures or weaken assertions to make a failing check pass.
+- Comments explain non-obvious invariants or `SAFETY:` reasons, never what the code already says.
+- When a deliberate approximation is accepted for a subsystem, record it under `## Deliberate Approximations` in that subtree's `AGENTS.md` rather than adding speculative fallback layers.

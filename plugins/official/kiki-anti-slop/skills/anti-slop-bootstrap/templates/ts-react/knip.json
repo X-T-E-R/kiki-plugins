@@ -1,0 +1,12 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": ["src/main.tsx!"],
+  "project": ["src/**/*.{ts,tsx}!"],
+  "ignoreDependencies": [
+    "@cloudflare/oxlint-config",
+    "@interfere/landmines",
+    "eslint-plugin-react-you-might-not-need-an-effect",
+    "oxlint-tsgolint",
+    "tsx"
+  ]
+}

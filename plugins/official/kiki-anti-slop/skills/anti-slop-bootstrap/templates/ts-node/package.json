@@ -1,0 +1,22 @@
+{
+  "name": "{{PACKAGE_NAME}}",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint --type-aware",
+    "knip": "knip --production",
+    "test": "node --test test/**/*.test.ts",
+    "check": "pnpm run typecheck && pnpm run lint && pnpm run knip && pnpm run test"
+  },
+  "devDependencies": {
+    "@cloudflare/oxlint-config": "^0.2.0",
+    "@interfere/landmines": "^0.4.0",
+    "@types/node": "^24.0.0",
+    "knip": "^6.49.0",
+    "oxlint": "1.95.0",
+    "oxlint-tsgolint": "7.0.2008",
+    "typescript": "^5.8.0"
+  }
+}

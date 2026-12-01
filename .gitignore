@@ -4,3 +4,5 @@ node_modules/
 /dist/
 plugins/cdn/
 *.log
+__pycache__/
+*.py[cod]

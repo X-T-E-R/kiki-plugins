@@ -1,0 +1,129 @@
+{
+  "name": "kiki-anti-slop",
+  "version": "0.3.0",
+  "description": "Fail-open code anti-slop edit guardrails, multi-stack 0->1 strict scaffolds, legacy merge-base diff ratchet, /deslop cleanup command, and opt-in review harness (ground-truth injection, 2-strike circuit breaker, R2 scope lock, pre-review mock gate, and unverified-claim stop guard).",
+  "author": "Kiki",
+  "license": "MIT",
+  "homepage": "https://github.com/X-T-E-R/kiki-plugins/tree/main/plugins/official/kiki-anti-slop",
+  "keywords": [
+    "anti-slop",
+    "guardrails",
+    "lint",
+    "oxlint",
+    "knip",
+    "ruff",
+    "clippy",
+    "deslop",
+    "review-harness"
+  ],
+  "icon": "./icon.svg",
+  "interface": {
+    "displayName": "Kiki Anti-Slop",
+    "shortDescription": "Fail-open edit guardrails, strict 0->1 scaffolds, diff ratchet, /deslop, and opt-in review harness.",
+    "developerName": "Kiki",
+    "localization": {
+      "en": {
+        "displayName": "Kiki Anti-Slop",
+        "shortDescription": "Fail-open edit guardrails, strict 0->1 scaffolds, diff ratchet, /deslop, and opt-in review harness."
+      },
+      "zh-CN": {
+        "displayName": "Kiki 反 Slop 护栏",
+        "shortDescription": "编辑前防 Slop 温和护栏、多技术栈严格脚手架、存量仓增量棘轮、/deslop 与可选审稿纪律网"
+      }
+    }
+  },
+  "skills": [
+    "./skills"
+  ],
+  "hooks": [
+    {
+      "event": "PreToolUse",
+      "matcher": "Edit|Write|MultiEdit|AgentRun|AgentSend",
+      "command": "node ./lib/guardrail-hook.mjs",
+      "timeout": 4
+    },
+    {
+      "event": "SubagentStart",
+      "command": "node ./lib/subagent-start-hook.mjs",
+      "timeout": 4
+    },
+    {
+      "event": "SubagentStop",
+      "command": "node ./lib/subagent-stop-hook.mjs",
+      "timeout": 4
+    },
+    {
+      "event": "Stop",
+      "command": "node ./lib/stop-hook.mjs",
+      "timeout": 4
+    }
+  ],
+  "x-kiki": {
+    "engines": {
+      "kiki": "^0.4.3"
+    },
+    "commands": [
+      {
+        "schemaVersion": 1,
+        "name": "deslop",
+        "description": "Clean AI-generated slop from the current branch diff without changing intended behavior.",
+        "prompt": "Inspect the current branch diff against its merge base (including uncommitted working-tree edits; if $ARGUMENTS names a base ref or file scope, use $ARGUMENTS) and remove AI-generated slop introduced by this change.\n\n## Focus Areas\n\n1. **Redundant or narrating comments**: delete comments that restate symbol names, types, control flow, or change history; keep only non-obvious invariants, `SAFETY:` comments, or public doc comments matching local style.\n2. **Abnormal defensive clutter on trusted internal paths**: remove unnecessary `try/catch` blocks, empty catches, or redundant null/type guards inside already-validated internal code paths while keeping real boundary validation intact.\n3. **Type and lint escape hatches**: eliminate newly added `as any`, `as unknown as`, unmotivated `@ts-ignore` / `oxlint-disable` / `eslint-disable` / `# type: ignore`, or `cast(...)` shortcuts by fixing the real type or parsing at the boundary.\n4. **Over-nested control flow**: flatten deep `if`/`else` chains with clear early returns.\n5. **Cross-boundary denylist object spreads**: replace `{ secret, token, ...rest }` or `delete clone.secret` projections crossing persistence, wire, or UI boundaries with explicit allowlist object construction.\n6. **Unmounted dead features**: verify every newly added exported module, component, route, or command is reachable from a real production consumer entrypoint (not only imported by tests).\n7. **Local style drift**: align naming, imports, and idioms with neighboring files in the same directory.\n\n## Guardrails\n\n- Keep observable behavior unchanged unless fixing a concrete defect surfaced by the cleanup.\n- Limit edits strictly to lines and modules touched by this branch; do not refactor unrelated legacy code.\n- Re-run the narrowest relevant typecheck, lint, and test commands after cleanup to confirm everything stays green.\n- End with a concise 1-3 sentence summary of what was cleaned and verified."
+      }
+    ],
+    "settings": {
+      "schemaVersion": 1,
+      "schema": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "title": "Edit Guardrail Mode",
+            "description": "Controls PreToolUse edit guardrails (env override: KIKI_ANTI_SLOP_MODE). project_and_warn (default): apply workspace .kiki/guardrails.json rules plus one non-blocking reminder per (session, file, rule) on newly added high-confidence escape hatches. project_only: run only when .kiki/guardrails.json exists. strict: block on built-in escape-hatch rules. off: disable edit guardrails.",
+            "default": "project_and_warn",
+            "enum": [
+              "project_and_warn",
+              "project_only",
+              "strict",
+              "off"
+            ],
+            "localizations": {
+              "zh-CN": {
+                "title": "编辑前护栏档位",
+                "description": "控制 PreToolUse 编辑前防 Slop 护栏（环境变量覆盖：KIKI_ANTI_SLOP_MODE）。project_and_warn（默认）：执行工作区 .kiki/guardrails.json 规则，并对未配置项目的新增高危逃逸发一次非阻断温和提醒；project_only：仅在存在 .kiki/guardrails.json 时生效；strict：将内置高危逃逸升级为阻断；off：关闭编辑前护栏。"
+              }
+            }
+          },
+          "reviewHarness": {
+            "type": "string",
+            "title": "Review Harness Mode",
+            "description": "Opt-in independent review & stop-claim harness (env override: KIKI_ANTI_SLOP_REVIEW_HARNESS). Controls pre-review internal vi.mock gate (RSI-3), 2-strike circuit breaker & anti-shopping (RSI-4), R2 incremental recheck lock (RSI-5), unobserved physical/scarcity claim guard (RSI-6/RSI-8), and SubagentStart verbatim ground-truth injection (RSI-10). off (default): fail-open silent pass without opinionated review blocks. warn: inject ground truth and emit non-blocking reminders without denying or blocking. enforce: full blocking enforcement.",
+            "default": "off",
+            "enum": [
+              "off",
+              "warn",
+              "enforce"
+            ],
+            "localizations": {
+              "zh-CN": {
+                "title": "审稿与防致幻纪律网",
+                "description": "可选强纪律审稿开关（环境变量覆盖：KIKI_ANTI_SLOP_REVIEW_HARNESS），控制审前内部 vi.mock 门禁（RSI-3）、2-strike 熔断与防换人刷审（RSI-4）、R2 增量复审锁（RSI-5）、未观测物理/稀缺性假宣称拦截（RSI-6/8）及 SubagentStart 人类原话注入（RSI-10）。off（默认）：公开静默放行，不强加给普通用户；warn：仅注入提醒不阻断；enforce：完整强阻断模式。"
+              }
+            }
+          },
+          "maxWarningsPerSession": {
+            "type": "number",
+            "title": "Max Edit Warnings Per Session",
+            "description": "Maximum number of non-blocking edit guardrail reminders emitted per session (clamped to 1-50, default 12; env override: KIKI_ANTI_SLOP_MAX_WARNINGS).",
+            "default": 12,
+            "localizations": {
+              "zh-CN": {
+                "title": "单会话编辑提醒上限",
+                "description": "单个会话内最多发出的非阻断编辑提醒条数（自动限制在 1-50，默认 12；环境变量覆盖：KIKI_ANTI_SLOP_MAX_WARNINGS）。"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
