@@ -7,7 +7,7 @@ const html = await readFile(new URL('../panel.html', import.meta.url), 'utf8');
 const manifest = JSON.parse(await readFile(new URL('../kimi.plugin.json', import.meta.url), 'utf8'));
 
 test('manifest ships manuscript panel at 0.1.2 with zero UI emojis and exact paper-and-ink tokens', () => {
-  assert.equal(manifest.version, '0.1.2');
+  assert.equal(manifest.version, '0.1.3');
   assert.equal(manifest['x-kiki'].permissions.uiPanel, true);
   assert.equal(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(html), false);
   assert.match(html, /--bg:\s*#f6f4ef/i);

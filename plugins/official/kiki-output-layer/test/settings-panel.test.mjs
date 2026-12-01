@@ -9,7 +9,7 @@ const html = await readFile(new URL('../settings.html', import.meta.url), 'utf8'
 const manifest = JSON.parse(await readFile(new URL('../kimi.plugin.json', import.meta.url), 'utf8'));
 
 test('output-layer manifest 0.1.3 and settings.html honor paper-and-ink tokens and zero UI emoji', () => {
-  assert.equal(manifest.version, '0.1.3');
+  assert.equal(manifest.version, '0.1.4');
   assert.equal(manifest['x-kiki'].tools, undefined);
   assert.equal(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(html), false);
   assert.equal(html.includes('⌄'), false);
