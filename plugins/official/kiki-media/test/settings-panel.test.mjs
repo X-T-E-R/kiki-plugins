@@ -337,7 +337,14 @@ function createDomHarness(htmlSource) {
     },
   };
 
+  const parentMock = {
+    postMessage: (msg) => {
+      postedMessages.push(msg);
+    },
+  };
+
   const windowMock = {
+    parent: parentMock,
     addEventListener: (ev, handler) => {
       if (ev === 'message') messageListeners.push(handler);
     },
@@ -346,13 +353,7 @@ function createDomHarness(htmlSource) {
       if (idx >= 0) messageListeners.splice(idx, 1);
     },
     dispatchMessage: (data) => {
-      for (const l of [...messageListeners]) l({ data });
-    },
-  };
-
-  const parentMock = {
-    postMessage: (msg) => {
-      postedMessages.push(msg);
+      for (const l of [...messageListeners]) l({ data, source: parentMock, origin: 'http://127.0.0.1:8787' });
     },
   };
 

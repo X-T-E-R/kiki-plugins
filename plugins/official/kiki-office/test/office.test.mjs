@@ -185,7 +185,7 @@ async function makeMinimalPptxBuffer(extra = {}, { contentTypesExtra = '', slide
 
 void test('manifest and SDK 12-tool contract stay synchronized with exact accesses and closed batch schema', async () => {
   const manifest = JSON.parse(await readFile(path.join(root, 'kimi.plugin.json'), 'utf8'));
-  assert.equal(manifest.version, '0.2.0');
+  assert.equal(manifest.version, '0.2.1');
   assert.equal(manifest['x-kiki'].prerequisites.items[0].version, '1.0.163');
   assert.deepEqual(manifest['x-kiki'].tools, definitions);
   assert.equal(definitions.length, 12);

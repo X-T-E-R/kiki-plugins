@@ -78,26 +78,37 @@ export async function installPinnedBinary({ consent, destination, fetchRelease =
   return destination;
 }
 
-function terminateChild(child) {
-  if (!child) return undefined;
-  if (process.platform === 'win32' && child.pid) {
+function forceKillChild(child) {
+  if (!child?.pid) {
+    try { child?.kill('SIGKILL'); } catch {}
+    return;
+  }
+  if (process.platform === 'win32') {
     const killer = spawn(path.join(process.env.SystemRoot || 'C:/Windows', 'System32/taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], {
       windowsHide: true,
       stdio: 'ignore',
       shell: false,
     });
     killer.once('error', () => { try { child.kill('SIGKILL'); } catch {} });
+    killer.unref?.();
+    return;
+  }
+  try { process.kill(-child.pid, 'SIGKILL'); } catch {
+    try { child.kill('SIGKILL'); } catch {}
+  }
+}
+
+function terminateChild(child, sigkillDelayMs = 2000) {
+  if (!child) return undefined;
+  if (process.platform === 'win32' && child.pid) {
+    forceKillChild(child);
     return undefined;
   }
   if (child.pid) {
     try { process.kill(-child.pid, 'SIGTERM'); } catch {
       try { child.kill('SIGTERM'); } catch {}
     }
-    const force = setTimeout(() => {
-      try { process.kill(-child.pid, 'SIGKILL'); } catch {
-        try { child.kill('SIGKILL'); } catch {}
-      }
-    }, 2000);
+    const force = setTimeout(() => forceKillChild(child), sigkillDelayMs);
     force.unref?.();
     return force;
   }
@@ -138,8 +149,13 @@ export async function runProcess(binary, args, { input, signal, maxBytes = 64 * 
       try { child.stdin?.destroy(); } catch {}
       try { child.stdout?.destroy(); } catch {}
       try { child.stderr?.destroy(); } catch {}
-      forceKillTimer = terminateChild(child);
-      postKillTimer = setTimeout(() => finish(failed), killGraceMs);
+      const sigkillDelayMs = Math.max(50, Math.min(2000, Math.floor(killGraceMs / 2)));
+      forceKillTimer = terminateChild(child, sigkillDelayMs);
+      postKillTimer = setTimeout(() => {
+        forceKillChild(child);
+        child.unref?.();
+        finish(failed);
+      }, killGraceMs);
       postKillTimer.unref?.();
     };
     const timeout = setTimeout(() => {
