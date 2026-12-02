@@ -242,12 +242,12 @@ async function requestProviderJson(
 
   if (response.status === 409 || data?.code === 'human_takeover_active') {
     return {
+      ...data,
       httpStatus: response.status,
       ok: false,
-      code: 'human_takeover_active',
-      takeoverActive: true,
+      code: data?.code || 'human_takeover_active',
+      takeoverActive: data?.takeoverActive !== undefined ? Boolean(data.takeoverActive) : true,
       message: data?.message || 'Target is currently locked under Human Takeover.',
-      ...data,
     };
   }
 
@@ -318,6 +318,7 @@ export async function createCuaProviderServer({
   displayName = providerId,
   busDir,
   authToken = randomBytes(32).toString('hex'),
+  humanPanelToken = null,
   ttlMs = DEFAULT_LEASE_TTL_MS,
   heartbeatMs = DEFAULT_HEARTBEAT_MS,
   capabilities = ['targets', 'observe', 'act', 'clipboard', 'takeover'],
@@ -332,12 +333,26 @@ export async function createCuaProviderServer({
   let updatedAtMs = startedAtMs;
   let closed = false;
 
+  function hasValidHumanPanelHeader(req) {
+    if (typeof humanPanelToken !== 'string' || humanPanelToken.length < 16) return false;
+    const raw = req.headers['x-kiki-human-panel-token'];
+    if (typeof raw !== 'string' || raw.length !== humanPanelToken.length) return false;
+    const a = createHash('sha256').update(raw, 'utf8').digest();
+    const b = createHash('sha256').update(humanPanelToken, 'utf8').digest();
+    return timingSafeEqual(a, b);
+  }
+
   const server = http.createServer(async (req, res) => {
     try {
       if (!verifyBearerToken(req.headers.authorization, authToken)) {
         sendJson(res, 401, { ok: false, code: 'unauthorized', message: 'Invalid or missing Bearer token' });
         return;
       }
+
+      const reqContext = {
+        headers: req.headers,
+        fromHumanPanel: hasValidHumanPanelHeader(req),
+      };
 
       const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
       if (req.method === 'GET' && reqUrl.pathname === '/v1/health') {
@@ -357,7 +372,7 @@ export async function createCuaProviderServer({
           return;
         }
         const body = await readJsonRequestBody(req);
-        const out = await handlers.observe(body);
+        const out = await handlers.observe(body, reqContext);
         sendJson(res, out?.httpStatus || 200, out);
         return;
       }
@@ -368,7 +383,7 @@ export async function createCuaProviderServer({
           return;
         }
         const body = await readJsonRequestBody(req);
-        const out = await handlers.act(body);
+        const out = await handlers.act(body, reqContext);
         if (out?.ok === false && out?.code === 'human_takeover_active') {
           sendJson(res, 409, out);
           return;
@@ -383,7 +398,7 @@ export async function createCuaProviderServer({
           return;
         }
         const body = await readJsonRequestBody(req);
-        const out = await handlers.takeover(body);
+        const out = await handlers.takeover(body, reqContext);
         sendJson(res, out?.httpStatus || 200, out);
         return;
       }
@@ -419,6 +434,7 @@ export async function createCuaProviderServer({
       pid,
       endpoint,
       authToken,
+      ...(typeof humanPanelToken === 'string' && humanPanelToken.length >= 16 ? { humanPanelToken } : {}),
       startedAtMs,
       updatedAtMs,
       ttlMs,

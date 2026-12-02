@@ -168,10 +168,12 @@ export function createCuaSlotHandlers(cuaService, { pluginId = KIKI_CUA_PLUGIN_I
           return { status: 200, data: await cuaService.handlePanelRequest('frame', body, context) };
         }
         if (subpath === 'preview/action' && payload.method === 'POST') {
-          return { status: 200, data: await cuaService.handlePanelRequest('action', body, context) };
+          const { fromHumanPanel: _ignored, ...sanitized } = body;
+          return { status: 200, data: await cuaService.handlePanelRequest('action', sanitized, context, { fromHumanPanel: true }) };
         }
         if (subpath === 'preview/takeover' && payload.method === 'POST') {
-          return { status: 200, data: await cuaService.handlePanelRequest('takeover', body, context) };
+          const { fromHumanPanel: _ignored, ...sanitized } = body;
+          return { status: 200, data: await cuaService.handlePanelRequest('takeover', sanitized, context, { fromHumanPanel: true }) };
         }
         return { status: 404, errorMessage: `Unknown CUA route: ${payload.method} /${subpath}` };
       }

@@ -8,6 +8,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 
 import { packageFiles } from '../../../../scripts/package-files.mjs';
 import { validateRegistration } from '../../../../scripts/validate-registration.mjs';
@@ -21,7 +22,14 @@ import {
   resolveTargetPoint,
   resolveZoomCropBounds,
 } from '../lib/coordinates.mjs';
-import { createCuaService, STREAM_FRAME_MAGIC, STREAM_JPEG_KIND, STREAM_PNG_KIND, packStreamFrame } from '../lib/cua-service.mjs';
+import {
+  createCuaService,
+  STREAM_FRAME_MAGIC,
+  STREAM_JPEG_KIND,
+  STREAM_PNG_KIND,
+  packStreamFrame,
+  unpackStreamFrameHeader,
+} from '../lib/cua-service.mjs';
 import { CUA_SETTINGS_SCHEMA, definitions, normalizeCuaSettings } from '../lib/definitions.mjs';
 import {
   createSyntheticSurfacePng,
@@ -59,7 +67,7 @@ test('manifest, sync-manifest --check, validateRegistration, packageFiles, and v
 
   const manifest = JSON.parse(await readFile(path.join(pluginRoot, 'kimi.plugin.json'), 'utf8'));
   assert.equal(manifest.name, 'kiki-cua');
-  assert.equal(manifest.version, '0.1.6');
+  assert.equal(manifest.version, '0.1.7');
   assert.equal(__FAST_PANEL_BOOT_V2__, true);
   assert.equal(manifest.license, 'MIT');
   assert.equal(manifest.icon, './icon.svg');
@@ -721,7 +729,7 @@ test('kiki.cua.provider.v1 bus round-trip: discovery, SSRF rejection, bad token 
     const panelUnlockRes = await service.handlePanelRequest('takeover', {
       targetId: 'uu:24780134',
       active: false,
-    }, {});
+    }, {}, { fromHumanPanel: true });
     assert.equal(panelUnlockRes.takeoverActive, false);
     assert.equal(remoteTakeover, false);
 
@@ -777,7 +785,7 @@ test('local Human-Takeover physical cursor displacement guard, UIPI guard, and P
     const deniedOverride = await service.executeTool('cua_act', { targetId: 'local:primary', actions: [{ kind: 'click', x: 300, y: 300 }], observeAfter: false, overrideHumanTakeover: true }, {});
     assert.equal(deniedOverride.isError, true);
     assert.equal(JSON.parse(deniedOverride.output).code, 'human_takeover_active');
-    await service.handlePanelRequest('takeover', { targetId: 'local:primary', active: false }, {});
+    await service.handlePanelRequest('takeover', { targetId: 'local:primary', active: false }, {}, { fromHumanPanel: true });
     mockLocal.setUipiBlocked(true);
     const uipiRes = await service.executeTool('cua_act', {
       targetId: 'local:primary',
@@ -812,7 +820,7 @@ test('local Human-Takeover physical cursor displacement guard, UIPI guard, and P
     assert.equal(isValidPngBuffer(pkt.subarray(16)), true);
 
     // Interactive click from panel canvas engages Human Takeover automatically
-    await service.handlePanelRequest('action', { targetId: 'local:primary', kind: 'click', normX: 400, normY: 400 }, {});
+    await service.handlePanelRequest('action', { targetId: 'local:primary', kind: 'click', normX: 400, normY: 400 }, {}, { fromHumanPanel: true });
     const panelState = await service.handlePanelRequest('state', {}, {});
     assert.equal(panelState.takeoverActive, true);
     assert.equal(panelState.controlledBy, 'human');
@@ -1704,7 +1712,7 @@ test('takeover state changes during fast cache window propagate immediately to f
     while (!frameMetas.some((m) => m.targetId === 'local:primary') && Date.now() < localDeadline) {
       await new Promise((r) => setTimeout(r, 15));
     }
-    await service.handlePanelRequest('takeover', { targetId: 'local:primary', active: true }, {});
+    await service.handlePanelRequest('takeover', { targetId: 'local:primary', active: true }, {}, { fromHumanPanel: true });
     const callsAfterTakeover = listMonitorsCalls;
     const localTakeoverDeadline = Date.now() + 800;
     while (
@@ -1900,6 +1908,1015 @@ test('v0.1.5: rapid nudgeFrame never drops frames (targetEpoch vs nudgeRequested
     const pausedCount = binaryFrames.length;
     await new Promise((r) => setTimeout(r, 160));
     assert.equal(binaryFrames.length, pausedCount, 'Paused stream must not push new binary frames');
+
+    ac.abort();
+    opened.onClose();
+    await service.dispose();
+  } finally {
+    await providerServer.close();
+    await rm(workDir, { recursive: true, force: true });
+  }
+});
+
+test('v0.1.7 F5: full-frame SHA-256 catches thin-line changes despite identical obs.pixelHash and in-flight nudgeFrame is never consumed by pre-nudge capture', async () => {
+  const workDir = await makeIsolatedTmpDir('cua-v017-dedup-nudge');
+  try {
+    const mockLocal = createMockLocalDriver();
+    const basePng = createSyntheticSurfacePng(160, 90, { x: 80, y: 45, radius: 12 });
+    const decoded = decodePngToRgba(basePng);
+    const thinLineRgba = Buffer.from(decoded.rgba);
+    // Flip a single pixel at (1, 1) — outside a sparse 64x48 sampling grid
+    const pxOff = (1 * decoded.width + 1) * 4;
+    thinLineRgba[pxOff] = thinLineRgba[pxOff] ^ 0xff;
+    thinLineRgba[pxOff + 1] = thinLineRgba[pxOff + 1] ^ 0x7f;
+    const thinLinePng = encodeRgbaPng(decoded.width, decoded.height, thinLineRgba);
+
+    const thirdRgba = Buffer.from(thinLineRgba);
+    const pxOff2 = (2 * decoded.width + 3) * 4;
+    thirdRgba[pxOff2] = thirdRgba[pxOff2] ^ 0xff;
+    const thirdPng = encodeRgbaPng(decoded.width, decoded.height, thirdRgba);
+
+    let activePng = basePng;
+    let captureCount = 0;
+    let blockNextCapture = false;
+    let notifyCaptureEntered = null;
+    let releaseCapture = null;
+
+    mockLocal.capture = async ({ originX, originY, targetW, targetH }) => {
+      captureCount += 1;
+      if (blockNextCapture) {
+        blockNextCapture = false;
+        notifyCaptureEntered?.();
+        await new Promise((resolve) => { releaseCapture = resolve; });
+      }
+      return {
+        mimeType: 'image/png',
+        // Deliberately return an identical sampled pixelHash across every frame
+        pixelHash: 'deadbeef00001111',
+        imageBase64: activePng.toString('base64'),
+        byteLength: activePng.length,
+        imageSize: { width: 160, height: 90 },
+        logicalSize: { width: targetW, height: targetH },
+        targetOrigin: { x: originX, y: originY },
+        cropBounds: null,
+        cursor: { x: 200, y: 200 },
+        foregroundWindow: { hwnd: '0x20010', title: 'Sample Editor', processName: 'editor' },
+        accessibility: [],
+      };
+    };
+
+    const service = createCuaService({
+      localDriver: mockLocal,
+      env: { KIKI_CUA_BUS_DIR: path.join(workDir, 'empty-bus') },
+      dataDir: path.join(workDir, 'state'),
+      streamMetaHeartbeatMs: 5_000,
+    });
+
+    const binaryFrames = [];
+    const textFrames = [];
+    const ac = new AbortController();
+    const opened = await service.openPanelStream(
+      'screen',
+      { targetId: 'local:primary', maxWidth: 640, fps: 16 },
+      {
+        signal: ac.signal,
+        bufferedAmount: () => 0,
+        sendBinary(buf) { binaryFrames.push(Buffer.from(buf)); },
+        sendText(msg) { textFrames.push(typeof msg === 'string' ? JSON.parse(msg) : msg); },
+      },
+      {},
+    );
+
+    const waitFor = async (predicate, timeoutMs = 1500, label = 'condition') => {
+      const deadline = Date.now() + timeoutMs;
+      while (!predicate() && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      assert.ok(predicate(), `Timed out waiting for ${label}`);
+    };
+
+    // 1. Initial frame sends once, subsequent identical frames deduplicate
+    await waitFor(() => binaryFrames.length === 1 && captureCount >= 3, 1500, 'initial frame + static dedup');
+    assert.equal(binaryFrames.length, 1);
+
+    // 2. Single-pixel / thin-line change with IDENTICAL obs.pixelHash MUST NOT be deduplicated
+    activePng = thinLinePng;
+    await waitFor(() => binaryFrames.length === 2, 1500, 'thin-line frame delivery despite identical pixelHash');
+    assert.equal(binaryFrames.length, 2);
+    assert.equal(Buffer.compare(binaryFrames[1].subarray(16), thinLinePng), 0);
+
+    // Confirm static dedup holds for thinLinePng afterwards
+    const countAfterThin = captureCount;
+    await waitFor(() => captureCount >= countAfterThin + 3, 1000, 'static dedup after thin-line frame');
+    assert.equal(binaryFrames.length, 2);
+
+    // 3. Subcase A: nudgeFrame arrives while an unchanged capture is in-flight -> post-nudge capture MUST send
+    const enteredA = new Promise((resolve) => { notifyCaptureEntered = resolve; });
+    blockNextCapture = true;
+    await enteredA;
+    opened.onText(JSON.stringify({ type: 'nudgeFrame' }));
+    releaseCapture();
+    await waitFor(() => binaryFrames.length === 3, 1500, 'post-nudge forced frame (unchanged in-flight)');
+    assert.equal(binaryFrames.length, 3);
+
+    // 4. Subcase B: nudgeFrame arrives while a CHANGED capture (thirdPng) is in-flight ->
+    // pre-nudge capture sends thirdPng, MUST NOT consume the mid-flight nudge, so follow-up capture STILL force-sends
+    const enteredB = new Promise((resolve) => { notifyCaptureEntered = resolve; });
+    blockNextCapture = true;
+    await enteredB;
+    activePng = thirdPng;
+    opened.onText(JSON.stringify({ type: 'nudgeFrame' }));
+    releaseCapture();
+    await waitFor(() => binaryFrames.length === 5, 1500, 'pre-nudge changed frame + post-nudge forced follow-up frame');
+    assert.equal(binaryFrames.length, 5);
+
+    // Subsequent identical captures return cleanly to deduplication
+    const countAfterNudge = captureCount;
+    await waitFor(() => captureCount >= countAfterNudge + 3, 1000, 'dedup restored after post-nudge capture');
+    assert.equal(binaryFrames.length, 5);
+
+    ac.abort();
+    opened.onClose();
+    await service.dispose();
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
+  }
+});
+
+test('v0.1.7 F5: stream epoch binding and panel.html target-switch reject stale frames, stale frameMeta, and mid-decode bitmaps', async () => {
+  const workDir = await makeIsolatedTmpDir('cua-v017-epoch-panel');
+  const busDir = path.join(workDir, 'providers');
+  const stateDir = path.join(workDir, 'state');
+  await mkdir(busDir, { recursive: true });
+
+  const mockLocal = createMockLocalDriver();
+  const pngB = createSyntheticSurfacePng(320, 180, { x: 240, y: 90, radius: 20 });
+
+  const providerServer = await createCuaProviderServer({
+    providerId: 'kiki-epoch-remote',
+    displayName: 'Epoch Remote Provider',
+    busDir,
+    handlers: {
+      async listTargets() {
+        return [{
+          id: 'remote:target-b',
+          providerId: 'kiki-epoch-remote',
+          kind: 'remote-desktop',
+          label: 'Remote Target B',
+          platform: 'desktop',
+          online: true,
+          takeoverActive: false,
+          controlledBy: 'agent',
+          dimensions: { width: 1280, height: 720, scaleFactor: 1 },
+          capabilities: ['screenshot', 'click', 'takeover'],
+        }];
+      },
+      async observe(req) {
+        return {
+          ok: true,
+          targetId: req.targetId,
+          capturedAtMs: Date.now(),
+          mimeType: 'image/png',
+          imageBase64: pngB.toString('base64'),
+          imageSize: { width: 320, height: 180 },
+          logicalSize: { width: 1280, height: 720 },
+          cropBounds: null,
+          cursor: { x: 640, y: 360 },
+          takeoverActive: false,
+          controlledBy: 'agent',
+          accessibility: [],
+        };
+      },
+      async act() { return { ok: true, executed: 0, results: [] }; },
+      async takeover(req) { return { ok: true, targetId: req.targetId, takeoverActive: Boolean(req.active), controlledBy: req.active ? 'human' : 'agent' }; },
+    },
+  });
+
+  try {
+    // Part 1: Verify server-side binary header epoch & frameMeta epoch synchronization
+    const service = createCuaService({
+      localDriver: mockLocal,
+      env: { KIKI_CUA_BUS_DIR: busDir },
+      dataDir: stateDir,
+      streamMetaHeartbeatMs: 120,
+    });
+
+    // Part 1A: Legacy v1 caller (no headerFormat/epoch) receives original v1 Float64BE timestamp header
+    const v1BinaryFrames = [];
+    const v1Ac = new AbortController();
+    const v1Opened = await service.openPanelStream(
+      'screen',
+      { targetId: 'local:primary', maxWidth: 640, fps: 12 },
+      {
+        signal: v1Ac.signal,
+        bufferedAmount: () => 0,
+        sendBinary(buf) { v1BinaryFrames.push(Buffer.from(buf)); },
+        sendText() {},
+      },
+      {},
+    );
+    assert.equal(v1Opened.result.protocol, 'kiki-cua-png-stream-v1');
+    assert.equal(v1Opened.result.headerFormat, undefined, 'Legacy v1 caller must not receive epoch-u32-v2 headerFormat');
+    const v1Deadline = Date.now() + 1_200;
+    while (v1BinaryFrames.length === 0 && Date.now() < v1Deadline) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.ok(v1BinaryFrames.length >= 1);
+    const v1Hdr = unpackStreamFrameHeader(v1BinaryFrames[0], { headerFormat: 'v1' });
+    assert.ok(v1Hdr.timestampMs > 1_600_000_000_000, `Legacy v1 header must preserve Float64BE timestampMs, got ${v1Hdr.timestampMs}`);
+    v1Ac.abort();
+    v1Opened.onClose();
+
+    // Part 1B: Opt-in epoch-u32-v2 caller receives binary header epoch & frameMeta epoch synchronization
+    const binaryFrames = [];
+    const textFrames = [];
+    const ac = new AbortController();
+    const opened = await service.openPanelStream(
+      'screen',
+      { targetId: 'local:primary', headerFormat: 'epoch-u32-v2', epoch: 2, maxWidth: 640, fps: 12 },
+      {
+        signal: ac.signal,
+        bufferedAmount: () => 0,
+        sendBinary(buf) { binaryFrames.push(Buffer.from(buf)); },
+        sendText(msg) { textFrames.push(typeof msg === 'string' ? JSON.parse(msg) : msg); },
+      },
+      {},
+    );
+    assert.equal(opened.result.headerFormat, 'epoch-u32-v2');
+    assert.equal(opened.result.epoch, 2);
+
+    const deadline1 = Date.now() + 1_200;
+    while (binaryFrames.length === 0 && Date.now() < deadline1) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.ok(binaryFrames.length >= 1);
+    const hdr0 = unpackStreamFrameHeader(binaryFrames[0]);
+    assert.equal(hdr0.epoch, 2);
+    assert.equal(isValidPngBuffer(binaryFrames[0].subarray(hdr0.headerBytes)), true);
+    const meta0 = textFrames.find((m) => m.type === 'frameMeta' && m.targetId === 'local:primary');
+    assert.equal(meta0?.epoch, 2);
+
+    // Switch target with explicit epoch: 5 -> server echoes epoch 5 on both binary header and frameMeta
+    opened.onText(JSON.stringify({ type: 'selectTarget', targetId: 'remote:target-b', epoch: 5 }));
+    const deadline2 = Date.now() + 1_500;
+    while (!textFrames.some((m) => m.type === 'frameMeta' && m.targetId === 'remote:target-b' && m.unchanged === true) && Date.now() < deadline2) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const targetBMeta = textFrames.find((m) => m.type === 'frameMeta' && m.targetId === 'remote:target-b');
+    const targetBHeartbeat = textFrames.find((m) => m.type === 'frameMeta' && m.targetId === 'remote:target-b' && m.unchanged === true);
+    assert.equal(targetBMeta?.epoch, 5);
+    assert.equal(targetBHeartbeat?.epoch, 5);
+    const lastHdr = unpackStreamFrameHeader(binaryFrames.at(-1));
+    assert.equal(lastHdr.epoch, 5);
+
+    ac.abort();
+    opened.onClose();
+    await service.dispose();
+
+    // Part 2: Execute the real panel.html inline script in a DOM VM harness to verify
+    // stale queued binary frames, stale frameMeta, and mid-decode createImageBitmap cannot poison target B
+    const panelHtml = await readFile(path.join(pluginRoot, 'panel.html'), 'utf8');
+    const scriptMatch = /<script>([\s\S]*?)<\/script>/.exec(panelHtml);
+    assert.ok(scriptMatch, 'Expected inline <script> in panel.html');
+
+    const drawnTags = [];
+    const closedBitmaps = [];
+    const fillRectCalls = [];
+    const sentStreamMessages = [];
+    let panelStreamPort = null;
+    const pendingDecodes = [];
+
+    function makeMockElement(id) {
+      const listeners = new Map();
+      const attrs = new Map();
+      const classes = new Set();
+      return {
+        id,
+        value: '',
+        textContent: '',
+        innerHTML: '',
+        width: 1280,
+        height: 720,
+        children: [],
+        style: {},
+        classList: {
+          add(c) { classes.add(c); },
+          remove(c) { classes.delete(c); },
+          toggle(c, force) {
+            if (force === undefined) {
+              if (classes.has(c)) classes.delete(c);
+              else classes.add(c);
+            } else if (force) {
+              classes.add(c);
+            } else {
+              classes.delete(c);
+            }
+          },
+          contains(c) { return classes.has(c); },
+        },
+        setAttribute(k, v) { attrs.set(k, String(v)); },
+        getAttribute(k) { return attrs.get(k) ?? null; },
+        removeAttribute(k) { attrs.delete(k); },
+        toggleAttribute(k, force) {
+          if (force) attrs.set(k, '');
+          else attrs.delete(k);
+        },
+        appendChild(child) { this.children.push(child); return child; },
+        append(...nodes) { this.children.push(...nodes); },
+        replaceChildren(...nodes) { this.children = [...nodes]; },
+        remove() {},
+        focus() {},
+        setPointerCapture() {},
+        getBoundingClientRect() { return { left: 0, top: 0, width: 1280, height: 720 }; },
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+        removeEventListener(type, fn) {
+          const arr = listeners.get(type);
+          if (!arr) return;
+          const idx = arr.indexOf(fn);
+          if (idx >= 0) arr.splice(idx, 1);
+        },
+        dispatchEvent(ev) {
+          for (const fn of listeners.get(ev.type) || []) fn(ev);
+        },
+        getContext() {
+          return {
+            fillStyle: '',
+            strokeStyle: '',
+            lineWidth: 1,
+            fillRect(x, y, w, h) {
+              fillRectCalls.push({ x, y, w, h, style: this.fillStyle });
+            },
+            strokeRect() {},
+            drawImage(bmp) {
+              drawnTags.push(bmp.tag);
+            },
+          };
+        },
+      };
+    }
+
+    const elements = new Map();
+    for (const id of [
+      'statusDot', 'targetSelect', 'resPill', 'liveBtn', 'refreshBtn', 'gridBtn',
+      'magnifierBtn', 'takeoverBtn', 'takeoverLabel', 'lockShackle', 'stage',
+      'monitorFrame', 'screenSurface', 'screenCanvas', 'gridSvg', 'actionSvg',
+      'dragVector', 'reticleGroup', 'retH', 'retV', 'retDot', 'statusMsg', 'coordReadout',
+    ]) {
+      elements.set(id, makeMockElement(id));
+    }
+
+    class FakeBlob {
+      constructor(parts, opts = {}) {
+        this.parts = parts;
+        this.type = opts.type || '';
+        const first = parts[0];
+        this.bytes = first instanceof Uint8Array ? Buffer.from(first) : Buffer.from(String(first || ''));
+        this.tag = this.bytes.toString('utf8');
+      }
+    }
+
+    const targetsFixture = [
+      {
+        id: 'local:primary',
+        providerId: 'local',
+        label: 'Primary Display',
+        takeoverActive: false,
+        controlledBy: 'agent',
+        dimensions: { width: 1920, height: 1080, scaleFactor: 1 },
+      },
+      {
+        id: 'remote:target-b',
+        providerId: 'kiki-epoch-remote',
+        label: 'Remote Target B',
+        takeoverActive: false,
+        controlledBy: 'agent',
+        dimensions: { width: 1280, height: 720, scaleFactor: 1 },
+      },
+    ];
+
+    const windowListeners = new Map();
+    const docListeners = new Map();
+    const documentMock = {
+      hidden: false,
+      documentElement: makeMockElement('html'),
+      body: makeMockElement('body'),
+      getElementById(id) {
+        if (!elements.has(id)) elements.set(id, makeMockElement(id));
+        return elements.get(id);
+      },
+      createElement(tag) { return makeMockElement(tag); },
+      execCommand() { return false; },
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, []);
+        docListeners.get(type).push(fn);
+      },
+      removeEventListener() {},
+    };
+
+    const windowMock = {
+      document: documentMock,
+      location: { search: '' },
+      navigator: { language: 'en-US' },
+      devicePixelRatio: 1,
+      addEventListener(type, fn) {
+        if (!windowListeners.has(type)) windowListeners.set(type, []);
+        windowListeners.get(type).push(fn);
+      },
+      removeEventListener() {},
+      matchMedia() { return { matches: false, addEventListener() {} }; },
+      __kikiCuaTestBridge(method, payload) {
+        if (method === 'plugin.call') {
+          if (payload.action === 'state') {
+            return Promise.resolve({
+              ok: true,
+              selectedTargetId: 'local:primary',
+              targets: targetsFixture,
+              takeoverActive: false,
+              controlledBy: 'agent',
+            });
+          }
+          if (payload.action === 'select') {
+            const t = targetsFixture.find((item) => item.id === payload.args?.targetId);
+            return Promise.resolve({ ok: true, selectedTargetId: payload.args?.targetId, target: t });
+          }
+          return Promise.resolve({ ok: true });
+        }
+        if (method === 'plugin.openStream') {
+          panelStreamPort = {
+            onmessage: null,
+            start() {},
+            close() {},
+            postMessage(data) {
+              if (typeof data === 'string') {
+                try { sentStreamMessages.push(JSON.parse(data)); } catch {}
+              }
+            },
+          };
+          return Promise.resolve({
+            result: {
+              protocol: 'kiki-cua-png-stream-v1',
+              headerFormat: 'epoch-u32-v2',
+              targetId: payload.args?.targetId || 'local:primary',
+              epoch: payload.args?.epoch ?? 0,
+              width: 1920,
+              height: 1080,
+              scaleFactor: 1,
+              takeoverActive: false,
+              controlledBy: 'agent',
+            },
+            port: panelStreamPort,
+          });
+        }
+        return Promise.resolve({ ok: true });
+      },
+    };
+    windowMock.parent = windowMock;
+
+    const sandbox = {
+      window: windowMock,
+      self: windowMock,
+      document: documentMock,
+      navigator: windowMock.navigator,
+      location: windowMock.location,
+      URLSearchParams,
+      DataView,
+      Uint8Array,
+      ArrayBuffer,
+      Blob: FakeBlob,
+      Math,
+      JSON,
+      Map,
+      Set,
+      Promise,
+      Number,
+      Boolean,
+      String,
+      Array,
+      Object,
+      Date,
+      Error,
+      performance,
+      setTimeout,
+      clearTimeout,
+      atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+      ResizeObserver: class { observe() {} disconnect() {} },
+      createImageBitmap(blob) {
+        return new Promise((resolve) => {
+          pendingDecodes.push({
+            tag: blob.tag,
+            resolve() {
+              resolve({
+                tag: blob.tag,
+                width: 320,
+                height: 180,
+                close() { closedBitmaps.push(blob.tag); },
+              });
+            },
+          });
+        });
+      },
+    };
+
+    vm.runInNewContext(scriptMatch[1], sandbox, { filename: 'kiki-cua/panel.html' });
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(panelStreamPort && typeof panelStreamPort.onmessage === 'function', 'panel.html must attach stream port handler');
+
+    function toArrayBuffer(buf) {
+      return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+    }
+
+    // Deliver two target-A frames (epoch 0): frame A1 starts decoding, frame A2 queues into pendingDraw
+    const pktA1 = packStreamFrame({ kind: STREAM_PNG_KIND, width: 320, height: 180, seq: 1, epoch: 0, bytes: Buffer.from('FRAME_A_1') });
+    const pktA2 = packStreamFrame({ kind: STREAM_PNG_KIND, width: 320, height: 180, seq: 2, epoch: 0, bytes: Buffer.from('FRAME_A_2') });
+    panelStreamPort.onmessage({ data: toArrayBuffer(pktA1) });
+    panelStreamPort.onmessage({ data: toArrayBuffer(pktA2) });
+    assert.equal(pendingDecodes.length, 1, 'FRAME_A_1 should be mid-decode while FRAME_A_2 is queued');
+
+    // Switch target to remote:target-b BEFORE FRAME_A_1 finishes decoding!
+    const targetSelect = elements.get('targetSelect');
+    targetSelect.value = 'remote:target-b';
+    targetSelect.dispatchEvent({ type: 'change' });
+
+    const selectMsg = sentStreamMessages.find((m) => m.type === 'selectTarget' && m.targetId === 'remote:target-b');
+    assert.ok(selectMsg, 'targetSelect change must send selectTarget over stream port');
+    assert.equal(selectMsg.epoch, 1, 'targetSelect change must advance epoch to 1');
+
+    // Deliver a stale target-A binary frame (epoch 0), stale target-A frameMeta, and epoch-less frameMeta AFTER the switch
+    const pktA3Stale = packStreamFrame({ kind: STREAM_PNG_KIND, width: 320, height: 180, seq: 3, epoch: 0, bytes: Buffer.from('FRAME_A_3_STALE') });
+    panelStreamPort.onmessage({ data: toArrayBuffer(pktA3Stale) });
+    panelStreamPort.onmessage({
+      data: JSON.stringify({
+        type: 'frameMeta',
+        targetId: 'local:primary',
+        epoch: 0,
+        logicalSize: { width: 1920, height: 1080 },
+        takeoverActive: true,
+        controlledBy: 'human',
+      }),
+    });
+    panelStreamPort.onmessage({
+      data: JSON.stringify({
+        type: 'frameMeta',
+        targetId: 'remote:target-b',
+        logicalSize: { width: 1920, height: 1080 },
+        takeoverActive: true,
+        controlledBy: 'human',
+      }),
+    });
+    assert.equal(elements.get('resPill').textContent, '1280×720', 'Stale or epoch-less frameMeta must NOT overwrite target-B logicalSize');
+    assert.equal(elements.get('takeoverBtn').getAttribute('aria-pressed'), 'false', 'Stale or epoch-less frameMeta must NOT overwrite target-B takeoverActive');
+
+    // Canvas was cleared on switch and input must be blocked until target-B actually renders
+    assert.ok(fillRectCalls.length >= 1, 'Switching targets must clear canvas immediately');
+    elements.get('takeoverBtn').dispatchEvent({ type: 'click' });
+    await new Promise((r) => setTimeout(r, 15));
+    const humanActionsBeforeRender = sentStreamMessages.filter((m) => m.type === 'humanAction').length;
+    elements.get('screenSurface').dispatchEvent({
+      type: 'pointerdown',
+      clientX: 400,
+      clientY: 300,
+      button: 0,
+      pointerId: 1,
+    });
+    elements.get('screenSurface').dispatchEvent({
+      type: 'pointerup',
+      clientX: 400,
+      clientY: 300,
+      button: 0,
+      detail: 1,
+      pointerId: 1,
+    });
+    assert.equal(
+      sentStreamMessages.filter((m) => m.type === 'humanAction').length,
+      humanActionsBeforeRender,
+      'Screen input must NOT dispatch while target-B has not yet rendered onto the canvas',
+    );
+
+    // Now resolve the mid-decode FRAME_A_1 bitmap -> MUST be closed and NEVER painted onto target B!
+    pendingDecodes.shift().resolve();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(drawnTags, [], 'Mid-decode target-A bitmap and queued pendingDraw from target A must NEVER draw onto target B');
+    assert.deepEqual(closedBitmaps, ['FRAME_A_1'], 'Dropped decoded bitmap must still be closed to avoid GPU leak');
+    assert.equal(pendingDecodes.length, 0, 'Queued stale FRAME_A_2 must not even start decoding after switch');
+
+    // Deliver a fresh target-B frame (epoch 1) -> MUST decode and draw onto canvas, unlocking input
+    const pktB1 = packStreamFrame({ kind: STREAM_PNG_KIND, width: 320, height: 180, seq: 4, epoch: 1, bytes: Buffer.from('FRAME_B_1') });
+    panelStreamPort.onmessage({ data: toArrayBuffer(pktB1) });
+    assert.equal(pendingDecodes.length, 1);
+    pendingDecodes.shift().resolve();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(drawnTags, ['FRAME_B_1'], 'Active epoch target-B frame must paint normally');
+
+    // ActionError status must survive subsequent routine frameMeta heartbeats instead of being erased
+    panelStreamPort.onmessage({
+      data: JSON.stringify({
+        type: 'actionError',
+        ok: false,
+        targetId: 'remote:target-b',
+        epoch: 1,
+        kind: 'paste',
+        code: 'input_rejected',
+        message: 'Remote rejected paste',
+      }),
+    });
+    assert.equal(elements.get('statusMsg').textContent, 'Remote rejected paste');
+    panelStreamPort.onmessage({
+      data: JSON.stringify({
+        type: 'frameMeta',
+        targetId: 'remote:target-b',
+        epoch: 1,
+        logicalSize: { width: 1280, height: 720 },
+        takeoverActive: true,
+        controlledBy: 'human',
+        unchanged: true,
+      }),
+    });
+    assert.equal(elements.get('statusMsg').textContent, 'Remote rejected paste', 'Routine frameMeta heartbeat must NOT erase active actionError');
+
+    // Switch back to A then back to B -> canvas clears immediately even when cached, and cache holds FRAME_B_1 (never FRAME_A_3_STALE)
+    const clearsBeforeCachedSwitch = fillRectCalls.length;
+    targetSelect.value = 'local:primary';
+    targetSelect.dispatchEvent({ type: 'change' });
+    assert.ok(fillRectCalls.length > clearsBeforeCachedSwitch, 'Switching to cached target must still clear stale pixels before async decode');
+    assert.equal(pendingDecodes.length, 1);
+    pendingDecodes.shift().resolve();
+    await new Promise((r) => setTimeout(r, 15));
+
+    targetSelect.value = 'remote:target-b';
+    targetSelect.dispatchEvent({ type: 'change' });
+    assert.equal(pendingDecodes.length, 1);
+    assert.equal(pendingDecodes[0].tag, 'FRAME_B_1', 'Target-B hot-frame cache must contain target-B pixels, never stale target-A frame');
+    pendingDecodes.shift().resolve();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(drawnTags.at(-1), 'FRAME_B_1');
+
+    // Deferred Ctrl+V paste-hold started on target B must NOT cross onto target A when switching targets within the 60ms window
+    elements.get('takeoverBtn').dispatchEvent({ type: 'click' });
+    await new Promise((r) => setTimeout(r, 10));
+    const pasteCountBefore = sentStreamMessages.filter((m) => m.type === 'humanAction' && m.kind === 'key' && m.key === 'Ctrl+V').length;
+    elements.get('screenSurface').dispatchEvent({
+      type: 'keydown',
+      key: 'v',
+      ctrlKey: true,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      isComposing: false,
+      preventDefault() {},
+    });
+    // Immediately switch to cached target A and let cached target A finish rendering BEFORE the 60ms paste-hold timer fires
+    targetSelect.value = 'local:primary';
+    targetSelect.dispatchEvent({ type: 'change' });
+    if (pendingDecodes.length > 0) pendingDecodes.shift().resolve();
+    elements.get('takeoverBtn').dispatchEvent({ type: 'click' });
+    await new Promise((r) => setTimeout(r, 95));
+    assert.equal(
+      sentStreamMessages.filter((m) => m.type === 'humanAction' && m.kind === 'key' && m.key === 'Ctrl+V').length,
+      pasteCountBefore,
+      'Pending Ctrl+V paste-hold started on target B must NEVER dispatch onto target A after target switch',
+    );
+
+    // Part 3: Legacy v1 producer (no headerFormat: 'epoch-u32-v2', Float64BE timestamp in bytes 8..15) must still paint frames cleanly
+    const legacyDrawn = [];
+    let legacyPort = null;
+    const legacyElements = new Map();
+    for (const id of [
+      'statusDot', 'targetSelect', 'resPill', 'liveBtn', 'refreshBtn', 'gridBtn',
+      'magnifierBtn', 'takeoverBtn', 'takeoverLabel', 'lockShackle', 'stage',
+      'monitorFrame', 'screenSurface', 'screenCanvas', 'gridSvg', 'actionSvg',
+      'dragVector', 'reticleGroup', 'retH', 'retV', 'retDot', 'statusMsg', 'coordReadout',
+    ]) {
+      legacyElements.set(id, makeMockElement(id));
+    }
+    legacyElements.get('screenCanvas').getContext = () => ({
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      fillRect() {},
+      strokeRect() {},
+      drawImage(bmp) { legacyDrawn.push(bmp.tag); },
+    });
+    const legacyDoc = {
+      hidden: false,
+      documentElement: makeMockElement('html'),
+      body: makeMockElement('body'),
+      getElementById(id) {
+        if (!legacyElements.has(id)) legacyElements.set(id, makeMockElement(id));
+        return legacyElements.get(id);
+      },
+      createElement(tag) { return makeMockElement(tag); },
+      execCommand() { return false; },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const legacyWin = {
+      document: legacyDoc,
+      location: { search: '' },
+      navigator: { language: 'en-US' },
+      devicePixelRatio: 1,
+      addEventListener() {},
+      removeEventListener() {},
+      matchMedia() { return { matches: false, addEventListener() {} }; },
+      __kikiCuaTestBridge(method, payload) {
+        if (method === 'plugin.call') {
+          return Promise.resolve({ ok: true, selectedTargetId: 'local:primary', targets: targetsFixture, takeoverActive: false, controlledBy: 'agent' });
+        }
+        if (method === 'plugin.openStream') {
+          legacyPort = { onmessage: null, start() {}, close() {}, postMessage() {} };
+          return Promise.resolve({
+            result: { protocol: 'kiki-cua-png-stream-v1', targetId: 'local:primary', width: 1920, height: 1080, scaleFactor: 1, takeoverActive: false },
+            port: legacyPort,
+          });
+        }
+        return Promise.resolve({ ok: true });
+      },
+    };
+    legacyWin.parent = legacyWin;
+    vm.runInNewContext(scriptMatch[1], {
+      ...sandbox,
+      window: legacyWin,
+      self: legacyWin,
+      document: legacyDoc,
+      createImageBitmap: async (blob) => ({ tag: blob.tag, width: 320, height: 180, close() {} }),
+    }, { filename: 'kiki-cua/panel.html' });
+    await new Promise((r) => setTimeout(r, 30));
+    const legacyPkt = Buffer.alloc(16 + Buffer.byteLength('LEGACY_V1_FRAME'));
+    legacyPkt[0] = STREAM_FRAME_MAGIC;
+    legacyPkt[1] = STREAM_PNG_KIND;
+    legacyPkt.writeUInt16BE(320, 2);
+    legacyPkt.writeUInt16BE(180, 4);
+    legacyPkt.writeUInt16BE(1, 6);
+    legacyPkt.writeDoubleBE(Date.now(), 8);
+    Buffer.from('LEGACY_V1_FRAME').copy(legacyPkt, 16);
+    legacyPort.onmessage({ data: toArrayBuffer(legacyPkt) });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(legacyDrawn, ['LEGACY_V1_FRAME'], 'Legacy v1 binary frames with Float64BE timestamps must not be dropped when server does not negotiate epoch-u32-v2');
+  } finally {
+    await providerServer.close();
+    await rm(workDir, { recursive: true, force: true });
+  }
+});
+
+test('v0.1.7 F1: panel action error propagation, human-action accounting, and strict fromHumanPanel trust boundary', async () => {
+  const workDir = await makeIsolatedTmpDir('cua-v017-f1-panel-errors');
+  const busDir = path.join(workDir, 'providers');
+  const stateDir = path.join(workDir, 'state');
+  await mkdir(busDir, { recursive: true });
+
+  const mockLocal = createMockLocalDriver();
+  const humanPanelToken = 'h'.repeat(32);
+  let actBehavior = 'fail_json';
+  let takeoverBehavior = 'ok';
+  let remoteTakeover = false;
+  const recordedActContexts = [];
+  const recordedTakeoverContexts = [];
+
+  const providerServer = await createCuaProviderServer({
+    providerId: 'kiki-f1-remote',
+    displayName: 'F1 Audit Remote Provider',
+    busDir,
+    humanPanelToken,
+    handlers: {
+      async listTargets() {
+        return [{
+          id: 'remote:f1-1',
+          providerId: 'kiki-f1-remote',
+          kind: 'remote-desktop',
+          label: 'Remote F1 Target',
+          platform: 'desktop',
+          online: true,
+          takeoverActive: remoteTakeover,
+          controlledBy: remoteTakeover ? 'human' : 'agent',
+          dimensions: { width: 1280, height: 720, scaleFactor: 1 },
+          capabilities: ['screenshot', 'click', 'type', 'takeover'],
+        }];
+      },
+      async observe(req) {
+        const png = createSyntheticSurfacePng(320, 180, { x: 160, y: 90, radius: 10 });
+        return {
+          ok: true,
+          targetId: req.targetId,
+          capturedAtMs: Date.now(),
+          mimeType: 'image/png',
+          imageBase64: png.toString('base64'),
+          imageSize: { width: 320, height: 180 },
+          logicalSize: { width: 1280, height: 720 },
+          cursor: { x: 160, y: 90 },
+          takeoverActive: remoteTakeover,
+          controlledBy: remoteTakeover ? 'human' : 'agent',
+          accessibility: [],
+        };
+      },
+      async act(body, ctx) {
+        recordedActContexts.push({ body, fromHumanPanel: ctx.fromHumanPanel });
+        if (actBehavior === 'fail_json') {
+          return { ok: false, code: 'input_rejected', message: 'Remote rejected panel click', executed: 0 };
+        }
+        if (actBehavior === 'fail_batch_step') {
+          return {
+            ok: true,
+            executed: 0,
+            results: [{ kind: 'click', ok: false, code: 'step_failed', message: 'Step failed inside batch' }],
+          };
+        }
+        if (actBehavior === 'http_500') {
+          return { httpStatus: 500, ok: false, code: 'backend_down', message: 'Remote driver crashed' };
+        }
+        if (actBehavior === 'unicode_unsupported') {
+          return { ok: false, code: 'unicode_input_unsupported', message: 'Guest lacks unicode clipboard' };
+        }
+        return { ok: true, targetId: body.targetId, executed: body.actions.length, results: body.actions.map((a) => ({ kind: a.kind, ok: true })) };
+      },
+      async takeover(body, ctx) {
+        recordedTakeoverContexts.push({ body, fromHumanPanel: ctx.fromHumanPanel });
+        if (takeoverBehavior === 'fail_json') {
+          return { ok: false, code: 'takeover_denied', message: 'Remote refused takeover change' };
+        }
+        remoteTakeover = Boolean(body.active);
+        return {
+          ok: true,
+          targetId: body.targetId,
+          takeoverActive: remoteTakeover,
+          controlledBy: remoteTakeover ? 'human' : 'agent',
+        };
+      },
+    },
+  });
+
+  try {
+    const service = createCuaService({
+      localDriver: mockLocal,
+      env: { KIKI_CUA_BUS_DIR: busDir },
+      dataDir: stateDir,
+    });
+    const { createCuaSlotHandlers } = await import('../lib/slots.mjs');
+    const slotHandlers = createCuaSlotHandlers(service);
+
+    // Subscribe to stream to verify failed actions emit actionError and NEVER emit action telemetry
+    const streamTexts = [];
+    const ac = new AbortController();
+    const opened = await service.openPanelStream(
+      'screen',
+      { targetId: 'remote:f1-1', maxWidth: 640, fps: 5 },
+      {
+        signal: ac.signal,
+        bufferedAmount: () => 0,
+        sendBinary() {},
+        sendText(msg) { streamTexts.push(typeof msg === 'string' ? JSON.parse(msg) : msg); },
+      },
+      {},
+    );
+
+    // 0. Implicit auto-takeover refusal during panel action MUST abort BEFORE calling provider /v1/act and leave takeover false
+    takeoverBehavior = 'fail_json';
+    actBehavior = 'ok';
+    const actCountBeforeAutoFail = recordedActContexts.length;
+    const autoTakeoverFail = await service.handlePanelRequest('action', {
+      targetId: 'remote:f1-1',
+      kind: 'click',
+      normX: 500,
+      normY: 500,
+    }, {}, { fromHumanPanel: true });
+    assert.equal(autoTakeoverFail.ok, false);
+    assert.equal(autoTakeoverFail.code, 'takeover_denied');
+    assert.equal(autoTakeoverFail.takeoverActive, false);
+    assert.equal(recordedActContexts.length, actCountBeforeAutoFail, 'Provider /v1/act must NOT run when implicit auto-takeover is refused');
+    takeoverBehavior = 'ok';
+
+    // 1. Provider returns { ok: false } -> handlePanelRequest('action') propagates ok: false and does NOT record lastAction
+    actBehavior = 'fail_json';
+    const failRes = await service.handlePanelRequest('action', {
+      targetId: 'remote:f1-1',
+      kind: 'click',
+      normX: 500,
+      normY: 500,
+    }, {}, { fromHumanPanel: true });
+    assert.equal(failRes.ok, false);
+    assert.equal(failRes.code, 'input_rejected');
+    assert.equal(failRes.message, 'Remote rejected panel click');
+    assert.equal(recordedActContexts.at(-1).fromHumanPanel, true);
+
+    await service.executeTool('cua_targets', { action: 'select', targetId: 'remote:f1-1' }, {});
+    const stateAfterFail = await service.handlePanelRequest('state', { fast: true }, {});
+    assert.equal(stateAfterFail.lastAction, null, 'Failed panel action must NOT record lastAction');
+    assert.equal(streamTexts.some((m) => m.type === 'action'), false, 'Failed panel action must NOT broadcast action event');
+
+    // 2. Provider returns batch result with step ok: false -> propagates ok: false
+    actBehavior = 'fail_batch_step';
+    const batchFailRes = await service.handlePanelRequest('action', {
+      targetId: 'remote:f1-1',
+      kind: 'click',
+      normX: 400,
+      normY: 400,
+    }, {}, { fromHumanPanel: true });
+    assert.equal(batchFailRes.ok, false);
+    assert.equal(batchFailRes.code, 'step_failed');
+
+    // 3. Provider returns HTTP 500 -> handlePanelRequest('action') returns structured ok: false (never crashes or fakes ok: true)
+    actBehavior = 'http_500';
+    const httpFailRes = await service.handlePanelRequest('action', {
+      targetId: 'remote:f1-1',
+      kind: 'click',
+      normX: 300,
+      normY: 300,
+    }, {}, { fromHumanPanel: true });
+    assert.equal(httpFailRes.ok, false);
+    assert.equal(httpFailRes.code, 'backend_down');
+    assert.equal(httpFailRes.httpStatus, 500);
+
+    // 4. Stream humanAction error emits structured actionError (with ok/executed/results) over stream and never broadcasts action
+    actBehavior = 'fail_batch_step';
+    opened.onText(JSON.stringify({ type: 'humanAction', kind: 'click', normX: 250, normY: 250 }));
+    const errDeadline = Date.now() + 1_000;
+    while (!streamTexts.some((m) => m.type === 'actionError') && Date.now() < errDeadline) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const actionErr = streamTexts.find((m) => m.type === 'actionError');
+    assert.equal(actionErr?.ok, false);
+    assert.equal(actionErr?.code, 'step_failed');
+    assert.equal(actionErr?.executed, 0);
+    assert.ok(Array.isArray(actionErr?.results) && actionErr.results[0]?.ok === false);
+    assert.equal(streamTexts.some((m) => m.type === 'action'), false);
+
+    // 5. Verified E12 HTTP route /preview/action propagates ok: false AND sets fromHumanPanel: true even if body tries to lie
+    actBehavior = 'fail_json';
+    const routeFail = await slotHandlers['E12:server-gui-slots']({
+      kind: 'http-route',
+      method: 'POST',
+      subpath: '/preview/action',
+      body: { targetId: 'remote:f1-1', kind: 'click', normX: 100, normY: 100, fromHumanPanel: false },
+    }, {});
+    assert.equal(routeFail.status, 200);
+    assert.equal(routeFail.data.ok, false);
+    assert.equal(routeFail.data.code, 'input_rejected');
+    assert.equal(recordedActContexts.at(-1).fromHumanPanel, true);
+
+    // 6. Fail-closed default: omitting options on handlePanelRequest defaults fromHumanPanel to false even if body injects fromHumanPanel: true
+    actBehavior = 'ok';
+    const omittedOptRes = await service.handlePanelRequest(
+      'action',
+      { targetId: 'remote:f1-1', kind: 'click', normX: 120, normY: 120, fromHumanPanel: true },
+      {},
+    );
+    assert.equal(omittedOptRes.ok, true);
+    assert.equal(recordedActContexts.at(-1).fromHumanPanel, false, 'Omitted options must fail-closed to fromHumanPanel: false');
+    assert.equal(recordedActContexts.at(-1).body.overrideHumanTakeover, false);
+
+    const omittedUnlockRes = await service.handlePanelRequest(
+      'takeover',
+      { targetId: 'remote:f1-1', active: false, fromHumanPanel: true },
+      {},
+    );
+    assert.equal(omittedUnlockRes.ok, false);
+    assert.equal(omittedUnlockRes.code, 'human_takeover_active', 'Omitted options must NOT bypass human takeover release protection');
+
+    // Release takeover via verified panel route, then verify agent tools NEVER send humanPanelToken even if payload injects fromHumanPanel: true
+    const releaseRes = await slotHandlers['E12:server-gui-slots']({
+      kind: 'http-route',
+      method: 'POST',
+      subpath: '/preview/takeover',
+      body: { targetId: 'remote:f1-1', active: false },
+    }, {});
+    assert.equal(releaseRes.data.ok, true);
+    assert.equal(recordedTakeoverContexts.at(-1).fromHumanPanel, true);
+
+    actBehavior = 'unicode_unsupported';
+    const toolActRes = await service.executeTool('cua_act', {
+      targetId: 'remote:f1-1',
+      actions: [{ kind: 'type', text: '中文' }],
+      observeAfter: false,
+      fromHumanPanel: true,
+      overrideHumanTakeover: true,
+    }, {});
+    assert.equal(toolActRes.isError, true, 'cua_act must propagate non-takeover provider ok: false as isError');
+    assert.equal(JSON.parse(toolActRes.output).code, 'unicode_input_unsupported');
+    assert.equal(recordedActContexts.at(-1).fromHumanPanel, false, 'Agent tool must NEVER send X-Kiki-Human-Panel-Token');
+    assert.equal(recordedActContexts.at(-1).body.overrideHumanTakeover, false);
+
+    // 7. Takeover failure from provider propagates ok: false without flipping local takeover ledger
+    takeoverBehavior = 'fail_json';
+    const takeoverFail = await service.handlePanelRequest('takeover', {
+      targetId: 'remote:f1-1',
+      active: true,
+    }, {}, { fromHumanPanel: true });
+    assert.equal(takeoverFail.ok, false);
+    assert.equal(takeoverFail.code, 'takeover_denied');
+    assert.equal(takeoverFail.takeoverActive, false);
+
+    // 8. Local UIPI block during panel human action returns ok: false without recording lastAction
+    mockLocal.setUipiBlocked(true);
+    const localUipi = await service.handlePanelRequest('action', {
+      targetId: 'local:primary',
+      kind: 'click',
+      normX: 500,
+      normY: 500,
+    }, {}, { fromHumanPanel: true });
+    assert.equal(localUipi.ok, false);
+    assert.equal(localUipi.code, 'uipi_elevated_window');
+    mockLocal.setUipiBlocked(false);
 
     ac.abort();
     opened.onClose();

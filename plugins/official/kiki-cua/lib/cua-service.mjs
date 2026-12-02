@@ -24,26 +24,75 @@ import { createWin32Bridge } from './win32-bridge.mjs';
 export const STREAM_FRAME_MAGIC = 0x4b;
 export const STREAM_PNG_KIND = 0x02;
 export const STREAM_JPEG_KIND = 0x03;
+export const STREAM_HEADER_BYTES = 16;
 const DEFAULT_FAST_TARGETS_CACHE_TTL_MS = 5_000;
 const DEFAULT_STALE_TARGETS_CACHE_TTL_MS = 60_000;
 const FAST_PROVIDER_TARGETS_TIMEOUT_MS = 1_200;
 const DEFAULT_STREAM_META_HEARTBEAT_MS = 2_000;
 
-export function packStreamFrame({ kind = STREAM_PNG_KIND, width, height, seq = 0, timestampMs = Date.now(), bytes }) {
+function normalizeStreamEpoch(raw) {
+  const num = Number(raw);
+  if (!Number.isInteger(num) || num < 0) return null;
+  return num >>> 0;
+}
+
+export function packStreamFrame({
+  kind = STREAM_PNG_KIND,
+  width,
+  height,
+  seq = 0,
+  epoch = undefined,
+  headerFormat = undefined,
+  timestampMs = Date.now(),
+  bytes,
+}) {
   const payload = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
-  const out = Buffer.allocUnsafe(16 + payload.length);
+  const out = Buffer.allocUnsafe(STREAM_HEADER_BYTES + payload.length);
   out[0] = STREAM_FRAME_MAGIC;
   out[1] = kind & 0xff;
   out.writeUInt16BE(Math.min(65535, Math.max(0, Math.round(width) || 0)), 2);
   out.writeUInt16BE(Math.min(65535, Math.max(0, Math.round(height) || 0)), 4);
   out.writeUInt16BE(seq & 0xffff, 6);
-  out.writeDoubleBE(Number(timestampMs) || 0, 8);
-  payload.copy(out, 16);
+  const useEpochHeader = headerFormat === 'epoch-u32-v2'
+    || (headerFormat !== 'v1' && epoch !== undefined && epoch !== null);
+  if (useEpochHeader) {
+    out.writeUInt32BE(Math.max(0, Math.trunc(Number(epoch) || 0)) >>> 0, 8);
+    out.writeUInt32BE(Math.trunc(Number(timestampMs) || 0) >>> 0, 12);
+  } else {
+    out.writeDoubleBE(Number(timestampMs) || 0, 8);
+  }
+  payload.copy(out, STREAM_HEADER_BYTES);
   return out;
 }
 
-export function packPngStreamFrame({ width, height, seq = 0, timestampMs = Date.now(), pngBytes }) {
-  return packStreamFrame({ kind: STREAM_PNG_KIND, width, height, seq, timestampMs, bytes: pngBytes });
+export function unpackStreamFrameHeader(buf, { headerFormat = 'epoch-u32-v2' } = {}) {
+  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+  if (b.length < STREAM_HEADER_BYTES || b[0] !== STREAM_FRAME_MAGIC) return null;
+  if (headerFormat === 'v1') {
+    return {
+      magic: b[0],
+      kind: b[1],
+      width: b.readUInt16BE(2),
+      height: b.readUInt16BE(4),
+      seq: b.readUInt16BE(6),
+      timestampMs: b.readDoubleBE(8),
+      headerBytes: STREAM_HEADER_BYTES,
+    };
+  }
+  return {
+    magic: b[0],
+    kind: b[1],
+    width: b.readUInt16BE(2),
+    height: b.readUInt16BE(4),
+    seq: b.readUInt16BE(6),
+    epoch: b.readUInt32BE(8),
+    timestampMsLow: b.readUInt32BE(12),
+    headerBytes: STREAM_HEADER_BYTES,
+  };
+}
+
+export function packPngStreamFrame({ width, height, seq = 0, epoch = undefined, headerFormat = undefined, timestampMs = Date.now(), pngBytes }) {
+  return packStreamFrame({ kind: STREAM_PNG_KIND, width, height, seq, epoch, headerFormat, timestampMs, bytes: pngBytes });
 }
 
 function sleepMs(ms, signal) {
@@ -501,16 +550,45 @@ export function createCuaService({
     }
 
     if (target._provider) {
-      const remoteRes = await setProviderTakeover(target._provider, {
-        targetId: target.id,
-        active,
-        holder: active ? 'human' : 'agent',
-        reason: reason || undefined,
-      }, { signal, fromHumanPanel });
+      let remoteRes;
+      try {
+        remoteRes = await setProviderTakeover(target._provider, {
+          targetId: target.id,
+          active,
+          holder: active ? 'human' : 'agent',
+          reason: reason || undefined,
+        }, { signal, fromHumanPanel: Boolean(fromHumanPanel) });
+      } catch (err) {
+        return {
+          isError: true,
+          output: JSON.stringify({
+            ok: false,
+            code: err?.code || 'provider_takeover_failed',
+            message: err?.message || 'Remote provider takeover update failed.',
+            targetId: target.id,
+            takeoverActive: ledger.takeoverActive,
+            controlledBy: ledger.controlledBy,
+          }, null, 2),
+        };
+      }
       if (remoteRes?.ok === false && remoteRes?.code === 'human_takeover_active') {
         ledger.takeoverActive = true;
         ledger.controlledBy = 'human';
         return { isError: true, output: JSON.stringify(remoteRes, null, 2) };
+      }
+      if (!remoteRes || remoteRes.ok === false) {
+        return {
+          isError: true,
+          output: JSON.stringify({
+            ...(remoteRes && typeof remoteRes === 'object' ? remoteRes : {}),
+            ok: false,
+            code: remoteRes?.code || 'provider_takeover_failed',
+            message: remoteRes?.message || remoteRes?.error || 'Remote provider takeover update failed.',
+            targetId: target.id,
+            takeoverActive: ledger.takeoverActive,
+            controlledBy: ledger.controlledBy,
+          }, null, 2),
+        };
       }
       ledger.takeoverActive = Boolean(remoteRes?.takeoverActive ?? active);
       ledger.controlledBy = remoteRes?.controlledBy || (ledger.takeoverActive ? 'human' : 'agent');
@@ -997,7 +1075,7 @@ export function createCuaService({
         coordinateMode: remapToTargetPx ? 'target_pixels' : coordinateMode,
         actions: wireActions,
         overrideHumanTakeover,
-      }, { signal });
+      }, { signal, fromHumanPanel: false });
 
       if (!remoteActRes?.ok && remoteActRes?.code === 'human_takeover_active') {
         ledger.takeoverActive = true;
@@ -1010,6 +1088,22 @@ export function createCuaService({
           controlledBy: 'human',
         });
         return { isError: true, output: JSON.stringify(remoteActRes, null, 2) };
+      }
+
+      const failedRemoteStep = Array.isArray(remoteActRes?.results)
+        ? remoteActRes.results.find((r) => r?.ok === false)
+        : null;
+      if (!remoteActRes || remoteActRes.ok === false || failedRemoteStep) {
+        return {
+          isError: true,
+          output: JSON.stringify({
+            ...(remoteActRes && typeof remoteActRes === 'object' ? remoteActRes : {}),
+            ok: false,
+            code: remoteActRes?.code || failedRemoteStep?.code || 'provider_action_failed',
+            message: remoteActRes?.message || remoteActRes?.error || failedRemoteStep?.message || failedRemoteStep?.error || 'Remote provider action failed.',
+            targetId: target.id,
+          }, null, 2),
+        };
       }
 
       if (lastPoint) {
@@ -1286,33 +1380,9 @@ export function createCuaService({
     };
   }
 
-  async function performPanelHumanAction(body = {}, context = {}) {
+  async function performPanelHumanAction(body = {}, context = {}, { fromHumanPanel = false } = {}) {
+    const trustedHumanPanel = fromHumanPanel === true;
     const { target, ledger } = await resolveActiveTarget(body.targetId, { context });
-
-    if (!ledger.takeoverActive) {
-      ledger.takeoverActive = true;
-      ledger.controlledBy = 'human';
-      ledger.takeoverReason = 'Interactive input from Computer Preview';
-      ledger.takeoverUpdatedAtMs = Date.now();
-      fastSummaryCache.at = 0;
-      if (target._provider) {
-        await setProviderTakeover(target._provider, {
-          targetId: target.id,
-          active: true,
-          holder: 'human',
-          reason: ledger.takeoverReason,
-        }).catch(() => {});
-      } else {
-        await getDriver().releaseAllInputs();
-      }
-      broadcastStreamEvent({
-        type: 'takeover',
-        targetId: target.id,
-        takeoverActive: true,
-        controlledBy: 'human',
-        reason: ledger.takeoverReason,
-      });
-    }
 
     const kind = body.kind || 'click';
     let actions = [];
@@ -1362,6 +1432,33 @@ export function createCuaService({
         mode: body.mode || 'auto',
         submit: Boolean(body.submit),
       }];
+    } else {
+      return {
+        ok: false,
+        code: 'invalid_action',
+        message: `Unsupported panel action kind: ${String(kind)}`,
+        targetId: target.id,
+        takeoverActive: ledger.takeoverActive,
+        controlledBy: ledger.controlledBy,
+      };
+    }
+
+    if (!ledger.takeoverActive) {
+      const takeoverRes = await applyTakeoverAction({
+        targetId: target.id,
+        takeoverActive: true,
+        reason: 'Interactive input from Computer Preview',
+      }, context, { fromHumanPanel: trustedHumanPanel });
+      if (takeoverRes.isError) {
+        const parsed = JSON.parse(takeoverRes.output);
+        return {
+          ...parsed,
+          ok: false,
+          targetId: target.id,
+          takeoverActive: ledger.takeoverActive,
+          controlledBy: ledger.controlledBy,
+        };
+      }
     }
 
     const logicalSize = { width: target.dimensions.width, height: target.dimensions.height };
@@ -1374,17 +1471,47 @@ export function createCuaService({
     });
 
     if (target._provider) {
-      await actProviderTarget(target._provider, {
-        targetId: target.id,
-        coordinateMode: 'normalized_1000',
-        actions,
-        overrideHumanTakeover: true,
-      }, { fromHumanPanel: true });
+      let remoteRes;
+      try {
+        remoteRes = await actProviderTarget(target._provider, {
+          targetId: target.id,
+          coordinateMode: 'normalized_1000',
+          actions,
+          overrideHumanTakeover: trustedHumanPanel,
+        }, { fromHumanPanel: trustedHumanPanel });
+      } catch (err) {
+        return {
+          ok: false,
+          code: err?.code || 'provider_action_failed',
+          message: err?.message || 'Remote provider action failed.',
+          ...(Number.isInteger(err?.status) ? { httpStatus: err.status } : {}),
+          targetId: target.id,
+          takeoverActive: ledger.takeoverActive,
+          controlledBy: ledger.controlledBy,
+        };
+      }
+      const failedStep = Array.isArray(remoteRes?.results)
+        ? remoteRes.results.find((r) => r?.ok === false)
+        : null;
+      if (!remoteRes || remoteRes.ok === false || failedStep) {
+        return {
+          ok: false,
+          code: remoteRes?.code || failedStep?.code || 'provider_action_failed',
+          message: remoteRes?.message || remoteRes?.error || failedStep?.message || failedStep?.error || 'Remote provider action failed.',
+          ...(Number.isInteger(remoteRes?.httpStatus) ? { httpStatus: remoteRes.httpStatus } : {}),
+          targetId: target.id,
+          takeoverActive: ledger.takeoverActive,
+          controlledBy: ledger.controlledBy,
+          ...(remoteRes?.executed !== undefined ? { executed: remoteRes.executed } : {}),
+          ...(Array.isArray(remoteRes?.results) ? { results: remoteRes.results } : {}),
+        };
+      }
     } else {
       const drv = getDriver();
       for (const act of resolved) {
+        let stepRes = null;
         if (act.kind === 'click') {
-          await drv.mouseClick({
+          stepRes = await drv.mouseClick({
             screenX: act.resolvedPoint.screenX,
             screenY: act.resolvedPoint.screenY,
             button: act.button,
@@ -1392,7 +1519,7 @@ export function createCuaService({
             modifiers: act.modifiers || [],
           });
         } else if (act.kind === 'drag') {
-          await drv.mouseDrag({
+          stepRes = await drv.mouseDrag({
             startX: act.resolvedStart.screenX,
             startY: act.resolvedStart.screenY,
             endX: act.resolvedEnd.screenX,
@@ -1401,16 +1528,29 @@ export function createCuaService({
             durationMs: act.durationMs,
           });
         } else if (act.kind === 'scroll') {
-          await drv.mouseScroll({
+          stepRes = await drv.mouseScroll({
             screenX: act.resolvedPoint.screenX,
             screenY: act.resolvedPoint.screenY,
             deltaX: act.deltaX,
             deltaY: act.deltaY,
           });
         } else if (act.kind === 'key') {
-          await drv.keyChord(act.keys !== undefined ? act.keys : act.key);
+          stepRes = await drv.keyChord(act.keys !== undefined ? act.keys : act.key);
         } else if (act.kind === 'type') {
-          await drv.typeText({ text: act.text, mode: act.mode || 'auto', submit: act.submit });
+          stepRes = await drv.typeText({ text: act.text, mode: act.mode || 'auto', submit: act.submit });
+        }
+        if (stepRes?.blocked || stepRes?.ok === false) {
+          if (stepRes.blocked && stepRes.code === 'uipi_elevated_window') {
+            await drv.releaseAllInputs();
+          }
+          return {
+            ok: false,
+            code: stepRes.code || 'action_blocked',
+            message: stepRes.message || stepRes.error || 'Local action failed.',
+            targetId: target.id,
+            takeoverActive: ledger.takeoverActive,
+            controlledBy: ledger.controlledBy,
+          };
         }
       }
     }
@@ -1441,8 +1581,9 @@ export function createCuaService({
     };
   }
 
-  async function handlePanelRequest(action, args = {}, context = {}) {
+  async function handlePanelRequest(action, args = {}, context = {}, options = {}) {
     const body = args && typeof args === 'object' ? args : {};
+    const fromHumanPanel = options?.fromHumanPanel === true;
     if (context?.settings) {
       activeSettings = normalizeCuaSettings(context.settings);
     }
@@ -1478,11 +1619,12 @@ export function createCuaService({
     }
 
     if (action === 'takeover') {
+      const nextActive = Boolean(body.active ?? body.takeoverActive);
       const res = await applyTakeoverAction({
         targetId: body.targetId,
-        takeoverActive: Boolean(body.active ?? body.takeoverActive),
-        reason: body.reason || (body.active ? 'Locked from Computer Preview' : null),
-      }, context, { fromHumanPanel: true });
+        takeoverActive: nextActive,
+        reason: body.reason || (nextActive ? 'Locked from Computer Preview' : null),
+      }, context, { fromHumanPanel });
       return JSON.parse(res.output);
     }
 
@@ -1521,7 +1663,7 @@ export function createCuaService({
     }
 
     if (action === 'action') {
-      return performPanelHumanAction(body, context);
+      return performPanelHumanAction(body, context, { fromHumanPanel });
     }
 
     if (action === 'windows') {
@@ -1562,8 +1704,12 @@ export function createCuaService({
     let lastSentControlledBy = null;
     let lastMetaSentAtMs = 0;
     let forceFrame = true;
-    let targetEpoch = 0;
-    let nudgeRequested = false;
+    const useEpochHeader = body.headerFormat === 'epoch-u32-v2'
+      || body.epoch !== undefined
+      || body.switchEpoch !== undefined;
+    let targetEpoch = normalizeStreamEpoch(body.epoch ?? body.switchEpoch) ?? 0;
+    let pendingNudgeSeq = 0;
+    let satisfiedNudgeSeq = 0;
     let activeCaptureAbort = null;
 
     function scheduleNextFrame(delayMs) {
@@ -1590,9 +1736,7 @@ export function createCuaService({
       },
       nudgeFrame(targetId) {
         if (closed || (targetId && targetId !== currentTargetId)) return;
-        nudgeRequested = true;
-        lastSentFrameHash = null;
-        forceFrame = true;
+        pendingNudgeSeq += 1;
         if (!inFlight && !paused) {
           if (!loopTimer || loopScheduledAtMs > Date.now() + 16) {
             scheduleNextFrame(16);
@@ -1611,7 +1755,9 @@ export function createCuaService({
       inFlight = true;
       const frameTargetId = currentTargetId;
       const epochAtStart = targetEpoch;
-      nudgeRequested = false;
+      const nudgeSeqAtStart = pendingNudgeSeq;
+      const forceAtStart = forceFrame || nudgeSeqAtStart > satisfiedNudgeSeq;
+      let captureSucceeded = false;
       const captureAbort = new AbortController();
       activeCaptureAbort = captureAbort;
       const captureSignal = session.signal
@@ -1634,12 +1780,13 @@ export function createCuaService({
         });
         if (closed || session.signal?.aborted || captureAbort.signal.aborted) return;
         if (frameTargetId !== currentTargetId || targetEpoch !== epochAtStart) return;
+        captureSucceeded = true;
 
         const frameBytes = Buffer.from(obs.imageBase64, 'base64');
         const isJpeg = obs.mimeType === 'image/jpeg'
           || (frameBytes.length >= 2 && frameBytes[0] === 0xff && frameBytes[1] === 0xd8);
         const frameKind = isJpeg ? STREAM_JPEG_KIND : STREAM_PNG_KIND;
-        const frameHash = obs.pixelHash || createHash('sha256').update(frameBytes).digest('hex');
+        const frameHash = createHash('sha256').update(frameBytes).digest('hex');
         const takeoverActive = Boolean(obs.takeoverActive);
         const controlledBy = obs.controlledBy || (takeoverActive ? 'human' : 'agent');
 
@@ -1652,7 +1799,7 @@ export function createCuaService({
           || lastSentLogicalSize.height !== obs.logicalSize?.height;
         const takeoverChanged = lastSentTakeoverActive !== takeoverActive
           || lastSentControlledBy !== controlledBy;
-        const shouldSendBinary = forceFrame || targetChanged || sizeChanged || takeoverChanged || frameHash !== lastSentFrameHash;
+        const shouldSendBinary = forceAtStart || targetChanged || sizeChanged || takeoverChanged || frameHash !== lastSentFrameHash;
 
         const cursorNorm = obs.cursor && obs.logicalSize
           ? targetPixelsToNormalized1000(
@@ -1665,6 +1812,7 @@ export function createCuaService({
         const frameMeta = {
           type: 'frameMeta',
           targetId: obs.targetId,
+          epoch: epochAtStart,
           mimeType: isJpeg ? 'image/jpeg' : 'image/png',
           logicalSize: obs.logicalSize,
           imageSize: obs.imageSize,
@@ -1676,16 +1824,18 @@ export function createCuaService({
 
         const nowMs = Date.now();
         if (shouldSendBinary) {
+          const frameSeq = ++seq;
           const packet = packStreamFrame({
             kind: frameKind,
             width: obs.imageSize.width,
             height: obs.imageSize.height,
-            seq: ++seq,
+            seq: frameSeq,
+            ...(useEpochHeader ? { headerFormat: 'epoch-u32-v2', epoch: epochAtStart } : { headerFormat: 'v1' }),
             timestampMs: obs.capturedAtMs,
             bytes: frameBytes,
           });
           session.sendBinary(packet);
-          session.sendText(frameMeta);
+          session.sendText({ ...frameMeta, seq: frameSeq });
           lastMetaSentAtMs = nowMs;
           lastSentFrameHash = frameHash;
           lastSentTargetId = obs.targetId;
@@ -1693,7 +1843,13 @@ export function createCuaService({
           lastSentLogicalSize = obs.logicalSize ? { width: obs.logicalSize.width, height: obs.logicalSize.height } : null;
           lastSentTakeoverActive = takeoverActive;
           lastSentControlledBy = controlledBy;
-          forceFrame = false;
+          if (pendingNudgeSeq === nudgeSeqAtStart) {
+            satisfiedNudgeSeq = nudgeSeqAtStart;
+            forceFrame = false;
+          } else {
+            satisfiedNudgeSeq = Math.max(satisfiedNudgeSeq, nudgeSeqAtStart);
+            forceFrame = true;
+          }
         } else if (nowMs - lastMetaSentAtMs >= streamHeartbeatMs) {
           session.sendText({ ...frameMeta, unchanged: true });
           lastMetaSentAtMs = nowMs;
@@ -1709,7 +1865,8 @@ export function createCuaService({
         if (targetEpoch === epochAtStart) {
           inFlight = false;
           if (!closed && !paused && !session.signal?.aborted) {
-            const nextDelay = nudgeRequested ? 16 : intervalMs;
+            const hasPendingNudge = pendingNudgeSeq > satisfiedNudgeSeq;
+            const nextDelay = captureSucceeded && hasPendingNudge ? 16 : intervalMs;
             scheduleNextFrame(nextDelay);
           }
         }
@@ -1737,7 +1894,9 @@ export function createCuaService({
     return {
       result: {
         protocol: 'kiki-cua-png-stream-v1',
+        ...(useEpochHeader ? { headerFormat: 'epoch-u32-v2' } : {}),
         targetId: currentTargetId,
+        epoch: targetEpoch,
         width: target.dimensions.width,
         height: target.dimensions.height,
         scaleFactor: target.dimensions.scaleFactor || 1,
@@ -1749,6 +1908,10 @@ export function createCuaService({
           const msg = typeof rawText === 'string' ? JSON.parse(rawText) : rawText;
           if (msg?.type === 'selectTarget' && typeof msg.targetId === 'string' && msg.targetId.trim()) {
             const nextId = msg.targetId.trim();
+            const requestedEpoch = normalizeStreamEpoch(msg.epoch ?? msg.switchEpoch);
+            const nextEpoch = requestedEpoch !== null && requestedEpoch > targetEpoch
+              ? requestedEpoch
+              : ((targetEpoch + 1) >>> 0);
             currentTargetId = nextId;
             selectedTargetId = nextId;
             selectionLoadedFromDisk = true;
@@ -1756,8 +1919,8 @@ export function createCuaService({
               fastSummaryCache.value = { ...fastSummaryCache.value, selectedTargetId: nextId };
             }
             void persistSelectedTarget(nextId, context);
-            targetEpoch += 1;
-            nudgeRequested = false;
+            targetEpoch = nextEpoch;
+            satisfiedNudgeSeq = pendingNudgeSeq;
             lastSentFrameHash = null;
             forceFrame = true;
             if (activeCaptureAbort) {
@@ -1785,7 +1948,50 @@ export function createCuaService({
           } else if (msg?.type === 'nudgeFrame') {
             subscriber.nudgeFrame(currentTargetId);
           } else if (msg?.type === 'humanAction') {
-            void performPanelHumanAction({ ...msg, targetId: currentTargetId }, context).catch(() => {});
+            const { fromHumanPanel: _ignoredFlag, overrideHumanTakeover: _ignoredOverride, ...actionPayload } = msg;
+            const actionEpoch = targetEpoch;
+            const actionTargetId = currentTargetId;
+            const actionKind = actionPayload.kind || 'click';
+            void performPanelHumanAction({ ...actionPayload, targetId: actionTargetId }, context, { fromHumanPanel: true })
+              .then((res) => {
+                if (closed) return;
+                if (res && res.ok === false) {
+                  session.sendText({
+                    type: 'actionError',
+                    ok: false,
+                    targetId: res.targetId || actionTargetId,
+                    epoch: actionEpoch,
+                    kind: actionKind,
+                    code: res.code || 'action_failed',
+                    message: res.message || res.error || 'Input failed',
+                    ...(res.executed !== undefined ? { executed: res.executed } : {}),
+                    ...(Array.isArray(res.results) ? { results: res.results } : {}),
+                    ...(Number.isInteger(res.httpStatus) ? { httpStatus: res.httpStatus } : {}),
+                  });
+                } else if (res && res.ok === true) {
+                  session.sendText({
+                    type: 'actionResult',
+                    ok: true,
+                    targetId: res.targetId || actionTargetId,
+                    epoch: actionEpoch,
+                    kind: actionKind,
+                    ...(actionKind === 'paste' ? { length: String(actionPayload.text || '').length } : {}),
+                  });
+                }
+              })
+              .catch((err) => {
+                if (!closed) {
+                  session.sendText({
+                    type: 'actionError',
+                    ok: false,
+                    targetId: actionTargetId,
+                    epoch: actionEpoch,
+                    kind: actionKind,
+                    code: err?.code || 'action_failed',
+                    message: err?.message || 'Input failed',
+                  });
+                }
+              });
           }
         } catch {}
       },

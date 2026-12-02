@@ -32,7 +32,7 @@ export async function deactivate() {
 }
 
 export async function handlePanelRequest(action, args, context) {
-  return cuaService.handlePanelRequest(action, args, context);
+  return cuaService.handlePanelRequest(action, args, context, { fromHumanPanel: true });
 }
 
 export async function openPanelStream(stream, args, session, context) {
