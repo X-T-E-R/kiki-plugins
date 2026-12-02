@@ -373,7 +373,10 @@ def handle_qga_clipboard_get(req):
             return windows_mshta_clipboard_get(vmid)
     cmd = [
         "qm", "guest", "exec", str(vmid), "--", "sh", "-c",
-        '(wl-paste -n 2>/dev/null || xclip -o -selection clipboard 2>/dev/null || xsel --clipboard --output) | base64 -w0',
+        'tmp=$(mktemp) || exit 1; trap \\\'rm -f "$tmp"\\\' EXIT; '
+        'if wl-paste -n >"$tmp" 2>/dev/null || xclip -o -selection clipboard >"$tmp" 2>/dev/null || xsel --clipboard --output >"$tmp" 2>/dev/null; then '
+        '(base64 -w0 <"$tmp" 2>/dev/null || base64 <"$tmp" | tr -d "\\\\r\\\\n"); '
+        'else echo "No Linux clipboard tool succeeded (wl-paste/xclip/xsel failed)" >&2; exit 1; fi',
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
     data = parse_guest_exec_output(proc)
@@ -597,21 +600,44 @@ export function mapPointToQmpAbs({
   screenSize = { width: 1024, height: 768 },
   lastObservation = null,
 }) {
-  const width = Math.max(1, Math.round(Number(screenSize?.width) || 1024));
-  const height = Math.max(1, Math.round(Number(screenSize?.height) || 768));
-  const bounds = { x: 0, y: 0, width, height };
+  const fallbackW = Math.max(1, Math.round(Number(screenSize?.width) || 1024));
+  const fallbackH = Math.max(1, Math.round(Number(screenSize?.height) || 768));
+  const fbWidth = Math.max(
+    1,
+    Math.round(Number(lastObservation?.stageBounds?.width || lastObservation?.stageSize?.width) || fallbackW),
+  );
+  const fbHeight = Math.max(
+    1,
+    Math.round(Number(lastObservation?.stageBounds?.height || lastObservation?.stageSize?.height) || fallbackH),
+  );
+  const stageBounds = { x: 0, y: 0, width: fbWidth, height: fbHeight };
+  const contentRect = (
+    lastObservation?.contentRect &&
+    lastObservation.contentRect.width > 0 &&
+    lastObservation.contentRect.height > 0
+  )
+    ? lastObservation.contentRect
+    : stageBounds;
+
   const mapped = mapPointToTarget({
     x,
     y,
     coordinateMode,
     zoomRelative,
-    stageBounds: bounds,
-    contentRect: bounds,
+    stageBounds,
+    contentRect,
     lastObservation,
   });
 
-  const absX = clamp(Math.round(mapped.norm01X * QMP_ABS_MAX), 0, QMP_ABS_MAX);
-  const absY = clamp(Math.round(mapped.norm01Y * QMP_ABS_MAX), 0, QMP_ABS_MAX);
+  const fbNorm01X = fbWidth > 1
+    ? clamp((contentRect.x + mapped.norm01X * Math.max(0, contentRect.width - 1)) / (fbWidth - 1), 0, 1)
+    : 0;
+  const fbNorm01Y = fbHeight > 1
+    ? clamp((contentRect.y + mapped.norm01Y * Math.max(0, contentRect.height - 1)) / (fbHeight - 1), 0, 1)
+    : 0;
+
+  const absX = clamp(Math.round(fbNorm01X * QMP_ABS_MAX), 0, QMP_ABS_MAX);
+  const absY = clamp(Math.round(fbNorm01Y * QMP_ABS_MAX), 0, QMP_ABS_MAX);
 
   return {
     x: mapped.x,
@@ -1109,6 +1135,7 @@ export function createPveQmpDriver({
   const statusCacheByKey = new Map();
   const lastFrameByKey = new Map();
   const qgaCacheByKey = new Map();
+  const heldQcodesByKey = new Map();
   let reqSeq = 0;
 
   function clearHostCaches(sshHost) {
@@ -1254,7 +1281,7 @@ export function createPveQmpDriver({
     const validHost = assertValidPveHost(sshHost);
     return new Promise((resolve, reject) => {
       if (signal?.aborted) {
-        reject(signal.reason || new Error('Aborted'));
+        reject(signal.reason || Object.assign(new Error('Aborted'), { name: 'AbortError' }));
         return;
       }
       const entry = ensureHostWorker(validHost);
@@ -1263,7 +1290,7 @@ export function createPveQmpDriver({
 
       const onAbort = () => {
         if (!entry.pending.has(id)) return;
-        const err = signal?.reason || new Error(`PVE QMP RPC aborted on ${validHost}`);
+        const err = signal?.reason || Object.assign(new Error(`PVE QMP RPC aborted on ${validHost}`), { name: 'AbortError' });
         teardownHostWorker(validHost, err);
       };
 
@@ -1380,23 +1407,66 @@ export function createPveQmpDriver({
   }
 
   async function sendQmpSteps(targetOrId, steps, { timeoutMs = 15_000, signal } = {}) {
-    const { target } = resolveTargetKey(targetOrId);
+    const { target, key } = resolveTargetKey(targetOrId);
     if (!Array.isArray(steps) || steps.length === 0) {
       return { executed: 0 };
     }
-    return callHost(
+    const batchQcodes = new Set();
+    let heldSet = heldQcodesByKey.get(key);
+    for (const step of steps) {
+      if (step?.op !== 'qmp') continue;
+      if (step.execute === 'send-key' && Array.isArray(step.arguments?.keys)) {
+        for (const k of step.arguments.keys) {
+          if (k?.type === 'qcode' && typeof k.data === 'string' && k.data) {
+            batchQcodes.add(k.data);
+            if (!heldSet) {
+              heldSet = new Set();
+              heldQcodesByKey.set(key, heldSet);
+            }
+            heldSet.add(k.data);
+          }
+        }
+      } else if (step.execute === 'input-send-event' && Array.isArray(step.arguments?.events)) {
+        for (const ev of step.arguments.events) {
+          if (ev?.type === 'key' && ev.data?.key?.type === 'qcode' && typeof ev.data.key.data === 'string') {
+            if (ev.data.down) {
+              if (!heldSet) {
+                heldSet = new Set();
+                heldQcodesByKey.set(key, heldSet);
+              }
+              heldSet.add(ev.data.key.data);
+            } else {
+              batchQcodes.add(ev.data.key.data);
+            }
+          }
+        }
+      }
+    }
+    const res = await callHost(
       target.sshHost,
       { op: 'qmp_batch', vmid: target.vmid, steps },
       { timeoutMs, signal },
     );
+    if (heldSet) {
+      for (const qcode of batchQcodes) heldSet.delete(qcode);
+      if (heldSet.size === 0) heldQcodesByKey.delete(key);
+    }
+    return res;
   }
 
   async function releaseAllInputs(targetOrId, { timeoutMs = 6_000, signal } = {}) {
+    const { key } = resolveTargetKey(targetOrId);
+    const allQcodes = new Set(['shift', 'shift_r', 'ctrl', 'ctrl_r', 'alt', 'alt_r', 'meta_l', 'meta_r']);
+    const heldSet = heldQcodesByKey.get(key);
+    if (heldSet) {
+      for (const q of heldSet) allQcodes.add(q);
+    }
     const steps = [
-      ...['shift', 'shift_r', 'ctrl', 'ctrl_r', 'alt', 'alt_r', 'meta_l', 'meta_r'].map((q) => buildQmpKeyEventStep(q, false)),
+      ...[...allQcodes].map((q) => buildQmpKeyEventStep(q, false)),
       ...['left', 'right', 'middle'].map((b) => buildQmpButtonStep(b, false)),
     ];
     await sendQmpSteps(targetOrId, steps, { timeoutMs, signal });
+    heldQcodesByKey.delete(key);
     return { ok: true, released: true };
   }
 
@@ -1420,7 +1490,14 @@ export function createPveQmpDriver({
       };
       qgaCacheByKey.set(key, normalized);
       return normalized;
-    } catch {
+    } catch (err) {
+      if (
+        signal?.aborted ||
+        err?.name === 'AbortError' ||
+        err?.code === 'human_takeover_active'
+      ) {
+        throw err;
+      }
       const fallback = { available: false, socketExists: false, osType: 'unknown', osVersion: '', isLegacyNt5: false };
       qgaCacheByKey.set(key, fallback);
       return fallback;

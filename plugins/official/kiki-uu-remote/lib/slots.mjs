@@ -186,10 +186,26 @@ export function createUuSlotHandlers(previewService, { pluginId = KIKI_UU_REMOTE
           return { status: 200, data: await previewService.listState({}, mergedCtx) };
         }
         if (subpath === 'preview/frame' && payload.method === 'POST') {
-          return { status: 200, data: await previewService.captureFrame(body, mergedCtx) };
+          const data = await previewService.captureFrame(body, mergedCtx);
+          const status = data?.ok === false ? (Number.isInteger(data.status) && data.status >= 400 ? data.status : 500) : 200;
+          return { status, data };
         }
         if (subpath === 'preview/action' && payload.method === 'POST') {
-          return { status: 200, data: await previewService.performAction(body, mergedCtx) };
+          const raw = await previewService.performAction(body, mergedCtx, { fromHumanPanel: true });
+          const status = raw?.ok === false
+            ? (Number.isInteger(raw.status) && raw.status >= 400
+              ? raw.status
+              : raw.code === 'human_takeover_active' || raw.code === 'capture_geometry_mismatch' || raw.code === 'window_focus_failed'
+                ? 409
+                : raw.code === 'unicode_input_unsupported'
+                  ? 422
+                  : 400)
+            : 200;
+          if (raw && typeof raw === 'object' && 'status' in raw) {
+            const { status: _omitStatus, ...data } = raw;
+            return { status, data };
+          }
+          return { status, data: raw };
         }
         return { status: 404, errorMessage: `Unknown UU Remote route: ${payload.method} /${subpath}` };
       }

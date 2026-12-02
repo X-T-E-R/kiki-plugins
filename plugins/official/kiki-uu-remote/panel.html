@@ -2943,6 +2943,9 @@
     streamActive: false,
     streamUnsupported: false,
     streamGen: 0,
+    streamEpoch: 0,
+    paintSeq: 0,
+    lastPngPaintSeq: 0,
     expectedFrameSeq: null,
     awaitingKeyframe: false,
     pressedRawCodes: new Set(),
@@ -3347,11 +3350,34 @@
 
   new ResizeObserver(layoutMonitorFrame).observe(el.stage);
 
-  async function paintPngBytes(pngUint8) {
+  function captureFrameGuard(sessionId) {
+    const seq = ++state.paintSeq;
+    state.lastPngPaintSeq = seq;
+    return {
+      gen: state.streamGen,
+      epoch: state.streamEpoch,
+      sessionId: sessionId || state.selectedSessionId || null,
+      paintSeq: seq,
+    };
+  }
+
+  function isFrameGuardCurrent(guard, { requireLatestPaint = true } = {}) {
+    if (!guard) return true;
+    if (guard.gen !== state.streamGen) return false;
+    if (guard.epoch !== state.streamEpoch) return false;
+    const curSid = state.selectedSessionId || currentSession()?.id || null;
+    if (guard.sessionId && curSid && guard.sessionId !== curSid) return false;
+    if (requireLatestPaint && guard.paintSeq !== state.paintSeq) return false;
+    return true;
+  }
+
+  async function paintPngBytes(pngUint8, guard = null) {
+    if (!isFrameGuardCurrent(guard)) return false;
     const blob = new Blob([pngUint8], { type: 'image/png' });
     if (typeof createImageBitmap === 'function') {
       const bmp = await createImageBitmap(blob);
       try {
+        if (!isFrameGuardCurrent(guard)) return false;
         if (el.screenCanvas.width !== bmp.width || el.screenCanvas.height !== bmp.height) {
           el.screenCanvas.width = bmp.width;
           el.screenCanvas.height = bmp.height;
@@ -3362,19 +3388,23 @@
       }
       magnifier.refresh();
       recordFps();
-      return;
+      return true;
     }
     const url = URL.createObjectURL(blob);
     try {
-      await new Promise((resolve, reject) => {
+      return await new Promise((resolve, reject) => {
         const img = new Image();
         img.onload = () => {
+          if (!isFrameGuardCurrent(guard)) {
+            resolve(false);
+            return;
+          }
           el.screenCanvas.width = img.naturalWidth || 1280;
           el.screenCanvas.height = img.naturalHeight || 720;
           ctx.drawImage(img, 0, 0);
           magnifier.refresh();
           recordFps();
-          resolve();
+          resolve(true);
         };
         img.onerror = reject;
         img.src = url;
@@ -3420,12 +3450,21 @@
     } catch {}
   }
 
-  function enqueueDirtyRectFrame(arrayBuffer, gen, sessionId) {
+  function enqueueDirtyRectFrame(arrayBuffer, gen, sessionId, expectedEpoch, dirtyPaintSeq = ++state.paintSeq) {
+    const isDirtyCurrent = () => {
+      if (gen !== state.streamGen || expectedEpoch !== state.streamEpoch) return false;
+      const curSid = state.selectedSessionId || currentSession()?.id || null;
+      if (sessionId && curSid && sessionId !== curSid) return false;
+      if (state.lastPngPaintSeq > dirtyPaintSeq) return false;
+      return true;
+    };
     dirtyFrameChain = dirtyFrameChain.then(async () => {
-      if (gen !== state.streamGen || arrayBuffer.byteLength < 12) return;
+      if (!isDirtyCurrent() || arrayBuffer.byteLength < 12) return;
       const dv = new DataView(arrayBuffer);
       if (dv.getUint8(0) !== DIRTY_FRAME_MAGIC) return;
       const flags = dv.getUint8(1);
+      const pktEpoch = (flags >>> 2) & 0x3f;
+      if (pktEpoch !== (expectedEpoch & 0x3f)) return;
       const keyFrame = (flags & 1) !== 0;
       const takeoverFlag = (flags & 2) !== 0;
       const frameSeq = dv.getUint32(2, false);
@@ -3446,7 +3485,6 @@
           el.screenCanvas.width = fbWidth;
           el.screenCanvas.height = fbHeight;
         }
-        state.expectedFrameSeq = (frameSeq + 1) >>> 0;
         state.awaitingKeyframe = false;
       } else {
         if (
@@ -3455,18 +3493,33 @@
           || el.screenCanvas.width !== fbWidth
           || el.screenCanvas.height !== fbHeight
         ) {
-          requestStreamKeyframe(sessionId);
+          if (isDirtyCurrent()) requestStreamKeyframe(sessionId);
           return;
         }
-        state.expectedFrameSeq = (frameSeq + 1) >>> 0;
       }
+
+      const abortDirtyFrame = () => {
+        if (gen === state.streamGen && expectedEpoch === state.streamEpoch) {
+          state.expectedFrameSeq = null;
+          const curSid = state.selectedSessionId || currentSession()?.id || null;
+          if (!sessionId || !curSid || sessionId === curSid) {
+            requestStreamKeyframe(sessionId);
+          }
+        }
+      };
 
       let off = 12;
       for (let i = 0; i < rectCount; i += 1) {
-        if (off >= arrayBuffer.byteLength) break;
+        if (!isDirtyCurrent() || off >= arrayBuffer.byteLength) {
+          abortDirtyFrame();
+          return;
+        }
         const enc = dv.getUint8(off);
         if (enc === RECT_COPYRECT) {
-          if (off + 13 > arrayBuffer.byteLength) break;
+          if (off + 13 > arrayBuffer.byteLength) {
+            abortDirtyFrame();
+            return;
+          }
           const x = dv.getUint16(off + 1, false);
           const y = dv.getUint16(off + 3, false);
           const w = dv.getUint16(off + 5, false);
@@ -3478,14 +3531,20 @@
             ctx.drawImage(el.screenCanvas, srcX, srcY, w, h, x, y, w, h);
           }
         } else {
-          if (off + 13 > arrayBuffer.byteLength) break;
+          if (off + 13 > arrayBuffer.byteLength) {
+            abortDirtyFrame();
+            return;
+          }
           const x = dv.getUint16(off + 1, false);
           const y = dv.getUint16(off + 3, false);
           const w = dv.getUint16(off + 5, false);
           const h = dv.getUint16(off + 7, false);
           const dataLen = dv.getUint32(off + 9, false);
           off += 13;
-          if (off + dataLen > arrayBuffer.byteLength) break;
+          if (off + dataLen > arrayBuffer.byteLength) {
+            abortDirtyFrame();
+            return;
+          }
           const slice = new Uint8Array(arrayBuffer, off, dataLen);
           off += dataLen;
           if (w > 0 && h > 0) {
@@ -3493,6 +3552,10 @@
             const rgba = enc === RECT_DEFLATE_RGBA
               ? await inflateZlibBytes(slice, expectedBytes)
               : new Uint8ClampedArray(slice.buffer, slice.byteOffset, slice.byteLength);
+            if (!isDirtyCurrent()) {
+              abortDirtyFrame();
+              return;
+            }
             if (rgba.byteLength === expectedBytes) {
               ctx.putImageData(new ImageData(rgba, w, h), x, y);
             }
@@ -3500,12 +3563,17 @@
         }
       }
 
+      if (!isDirtyCurrent()) {
+        abortDirtyFrame();
+        return;
+      }
+      state.expectedFrameSeq = (frameSeq + 1) >>> 0;
       state.streamIdle = false;
       state.lastDeltaBytes = keyFrame ? null : arrayBuffer.byteLength;
       magnifier.refresh();
       recordFps();
     }).catch(() => {
-      requestStreamKeyframe(sessionId);
+      if (isDirtyCurrent()) requestStreamKeyframe(sessionId);
     });
   }
 
@@ -3681,6 +3749,8 @@
   function stopLiveTransport() {
     releaseHeldRawKeys();
     state.streamGen += 1;
+    state.streamEpoch += 1;
+    state.paintSeq += 1;
     state.streamActive = false;
     state.expectedFrameSeq = null;
     state.awaitingKeyframe = false;
@@ -3707,9 +3777,18 @@
   async function captureSingleFrame(sessionId) {
     if (state.pollInFlight || !sessionId) return true;
     state.pollInFlight = true;
+    const reqGuard = {
+      gen: state.streamGen,
+      epoch: state.streamEpoch,
+      sessionId: sessionId || state.selectedSessionId || null,
+    };
+    const isReqCurrent = () => isFrameGuardCurrent(reqGuard, { requireLatestPaint: false });
     try {
       const frame = await panelCall('frame', { sessionId, maxWidth: 1280, maxHeight: 800 });
+      if (!isReqCurrent()) return true;
+      if (frame?.sessionId && frame.sessionId !== sessionId) return true;
       if (frame?.ok && frame.dataUrl) {
+        const paintGuard = captureFrameGuard(sessionId);
         state.pollErrorStreak = 0;
         state.streamIdle = false;
         if (frame.transport) state.transport = frame.transport;
@@ -3728,13 +3807,15 @@
         if (typeof frame.takeoverActive === 'boolean') {
           applyTakeoverUi(frame.takeoverActive);
         }
-        await paintPngBytes(decodeBase64DataUrl(frame.dataUrl));
+        await paintPngBytes(decodeBase64DataUrl(frame.dataUrl), paintGuard);
         return true;
       }
+      if (!isReqCurrent()) return false;
       state.pollErrorStreak = Math.min(POLL_BACKOFF_MS.length - 1, state.pollErrorStreak + 1);
       if (frame?.error) setStatus(frame.error, 'error');
       return false;
     } catch (err) {
+      if (!isReqCurrent()) return false;
       state.pollErrorStreak = Math.min(POLL_BACKOFF_MS.length - 1, state.pollErrorStreak + 1);
       setStatus(err.message || 'Frame capture failed', 'error');
       return false;
@@ -3797,6 +3878,8 @@
         if (port) {
           state.streamPort = port;
           state.streamActive = true;
+          state.streamEpoch = Number.isInteger(result?.streamEpoch) ? result.streamEpoch : 0;
+          state.paintSeq += 1;
           state.expectedFrameSeq = null;
           state.awaitingKeyframe = false;
           if (result?.sessionId && !state.selectedSessionId) {
@@ -3818,13 +3901,19 @@
               const dv = new DataView(d);
               const magic0 = dv.getUint8(0);
               if (magic0 === DIRTY_FRAME_MAGIC) {
-                enqueueDirtyRectFrame(d, gen, activeSid);
+                const pktEpoch = (dv.getUint8(1) >>> 2) & 0x3f;
+                if (pktEpoch !== (state.streamEpoch & 0x3f)) return;
+                const dirtySeq = ++state.paintSeq;
+                enqueueDirtyRectFrame(d, gen, activeSid, state.streamEpoch, dirtySeq);
                 return;
               }
               if (d.byteLength > 16 && magic0 === STREAM_MAGIC_0 && dv.getUint8(1) === STREAM_MAGIC_1) {
+                const pktEpoch = dv.getUint8(3);
+                if (pktEpoch !== (state.streamEpoch & 0xff)) return;
                 const flags = dv.getUint8(2);
                 const lw = dv.getUint16(8, false);
                 const lh = dv.getUint16(10, false);
+                const guard = captureFrameGuard(activeSid);
                 state.streamIdle = false;
                 state.lastDeltaBytes = null;
                 state.contentTrimmed = (flags & 1) !== 0;
@@ -3834,7 +3923,7 @@
                   state.logicalSize = { width: lw, height: lh };
                   if (changed) layoutMonitorFrame();
                 }
-                void paintPngBytes(new Uint8Array(d, 16));
+                void paintPngBytes(new Uint8Array(d, 16), guard);
               }
               return;
             }
@@ -3849,11 +3938,18 @@
               }
               return;
             }
+            if (msg.type === 'sessionSwitched') {
+              if (msg.sessionId === activeSid && Number.isInteger(msg.streamEpoch) && msg.streamEpoch > state.streamEpoch) {
+                state.streamEpoch = msg.streamEpoch;
+              }
+              return;
+            }
             if (msg.type === 'stateUpdated' && msg.state && msg.state.ok) {
               applyStatePayload(msg.state);
               return;
             }
             if (msg.type === 'remoteClipboard' && typeof msg.text === 'string') {
+              if (Number.isInteger(msg.streamEpoch) && msg.streamEpoch !== state.streamEpoch) return;
               if (!msg.sessionId || msg.sessionId === activeSid) {
                 el.textInput.value = msg.text;
                 clipboardBridge.notifyRemoteClipboard(msg.text);
@@ -3862,6 +3958,7 @@
             }
             if (msg.type === 'telemetry') {
               if (msg.sessionId && activeSid && msg.sessionId !== activeSid) return;
+              if (Number.isInteger(msg.streamEpoch) && msg.streamEpoch !== state.streamEpoch) return;
               if (msg.transport) state.transport = msg.transport;
               if (msg.capabilities && typeof msg.capabilities === 'object') {
                 state.capabilities = msg.capabilities;
@@ -3885,6 +3982,8 @@
               return;
             }
             if (msg.type === 'sessionState') {
+              if (msg.sessionId && activeSid && msg.sessionId !== activeSid) return;
+              if (Number.isInteger(msg.streamEpoch) && msg.streamEpoch !== state.streamEpoch) return;
               if (msg.state && msg.state !== 'active') {
                 void refreshState();
               }
@@ -3931,6 +4030,7 @@
     const sessionChanged = (sel?.id ?? null) !== state.lastRenderedSessionId;
     if (sessionChanged) {
       state.lastRenderedSessionId = sel?.id ?? null;
+      state.paintSeq += 1;
       state.transport = sel?.transport || null;
       state.captureMs = null;
       state.capabilities = null;
@@ -4021,9 +4121,15 @@
     if (sessionChanged) {
       if (state.streamActive && state.streamPort) {
         try {
+          state.streamEpoch += 1;
+          state.paintSeq += 1;
           state.expectedFrameSeq = null;
           state.awaitingKeyframe = false;
-          state.streamPort.postMessage(JSON.stringify({ type: 'selectSession', sessionId: sel.id }));
+          state.streamPort.postMessage(JSON.stringify({
+            type: 'selectSession',
+            sessionId: sel.id,
+            streamEpoch: state.streamEpoch,
+          }));
         } catch {
           void startLiveForSession(sel);
         }

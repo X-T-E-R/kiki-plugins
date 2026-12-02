@@ -38,6 +38,7 @@ export function packDirtyRectFrame({
   fbHeight,
   keyFrame = false,
   takeoverActive = false,
+  streamEpoch = 0,
   rects = [],
 }) {
   const encodedParts = [];
@@ -74,7 +75,8 @@ export function packDirtyRectFrame({
 
   const header = Buffer.allocUnsafe(12);
   header.writeUInt8(DIRTY_FRAME_MAGIC, 0);
-  header.writeUInt8((keyFrame ? 1 : 0) | (takeoverActive ? 2 : 0), 1);
+  const epochBits = (Number(streamEpoch) & 0x3f) << 2;
+  header.writeUInt8((keyFrame ? 1 : 0) | (takeoverActive ? 2 : 0) | epochBits, 1);
   header.writeUInt32BE(frameSeq >>> 0, 2);
   header.writeUInt16BE(Math.min(65535, Math.max(1, fbWidth || 1)), 6);
   header.writeUInt16BE(Math.min(65535, Math.max(1, fbHeight || 1)), 8);
@@ -125,6 +127,7 @@ export function unpackDirtyRectFrame(buf) {
   return {
     keyFrame: Boolean(flags & 1),
     takeoverActive: Boolean(flags & 2),
+    streamEpoch: (flags >>> 2) & 0x3f,
     frameSeq,
     fbWidth,
     fbHeight,
@@ -1589,7 +1592,13 @@ export function createRfbDriver({
       height: Math.max(1, session.framebuffer.height || session.client.height || 768),
     };
     const stageBounds = { x: 0, y: 0, width: screenSize.width, height: screenSize.height };
-    const contentRect = { x: 0, y: 0, width: screenSize.width, height: screenSize.height };
+    const contentRect = (
+      lastObservation?.contentRect &&
+      lastObservation.contentRect.width > 0 &&
+      lastObservation.contentRect.height > 0
+    )
+      ? lastObservation.contentRect
+      : { x: 0, y: 0, width: screenSize.width, height: screenSize.height };
 
     const results = [];
     let lastPoint = null;
@@ -1671,7 +1680,7 @@ export function createRfbDriver({
         if (kind === 'move') {
           const pt = resolvePt(item.x, item.y);
           markSent();
-          sendPointerOnSession(session, pt.x, pt.y, session.heldButtonMask);
+          sendPointerOnSession(session, pt.screenX, pt.screenY, session.heldButtonMask);
           lastPoint = { x: pt.x, y: pt.y, normX: pt.normX, normY: pt.normY };
           results.push({ kind: 'move', point: lastPoint });
           continue;
@@ -1691,8 +1700,8 @@ export function createRfbDriver({
           let py = session.lastPointerY;
           if (item.x !== undefined && item.y !== undefined) {
             pt = resolvePt(item.x, item.y);
-            px = pt.x;
-            py = pt.y;
+            px = pt.screenX;
+            py = pt.screenY;
           }
 
           const modKeys = Array.isArray(item.modifiers) && item.modifiers.length > 0
@@ -1761,23 +1770,23 @@ export function createRfbDriver({
           const stepSleep = Math.max(8, Math.round(durationMs / segments));
 
           markSent();
-          sendPointerOnSession(session, startPt.x, startPt.y, session.heldButtonMask);
+          sendPointerOnSession(session, startPt.screenX, startPt.screenY, session.heldButtonMask);
           await sleep(16, signal);
           assertStillConnected();
-          sendPointerOnSession(session, startPt.x, startPt.y, session.heldButtonMask | bit);
+          sendPointerOnSession(session, startPt.screenX, startPt.screenY, session.heldButtonMask | bit);
           await sleep(20, signal);
 
           for (let s = 1; s <= segments; s += 1) {
             assertStillConnected();
             const t = s / segments;
-            const ix = Math.round(startPt.x + (endPt.x - startPt.x) * t);
-            const iy = Math.round(startPt.y + (endPt.y - startPt.y) * t);
+            const ix = Math.round(startPt.screenX + (endPt.screenX - startPt.screenX) * t);
+            const iy = Math.round(startPt.screenY + (endPt.screenY - startPt.screenY) * t);
             sendPointerOnSession(session, ix, iy, session.heldButtonMask);
             await sleep(stepSleep, signal);
           }
 
           assertStillConnected();
-          sendPointerOnSession(session, endPt.x, endPt.y, session.heldButtonMask & ~bit);
+          sendPointerOnSession(session, endPt.screenX, endPt.screenY, session.heldButtonMask & ~bit);
           lastPoint = { x: endPt.x, y: endPt.y, normX: endPt.normX, normY: endPt.normY };
           results.push({
             kind: 'drag',
@@ -1795,8 +1804,8 @@ export function createRfbDriver({
           let py = session.lastPointerY;
           if (item.x !== undefined && item.y !== undefined) {
             pt = resolvePt(item.x, item.y);
-            px = pt.x;
-            py = pt.y;
+            px = pt.screenX;
+            py = pt.screenY;
           }
           const rawDy = Number(item.deltaY) || 0;
           const rawDx = Number(item.deltaX) || 0;

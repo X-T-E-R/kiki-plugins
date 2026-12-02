@@ -709,6 +709,7 @@ public static class UuWin32Bridge
 
 Add-Type -TypeDefinition $csharpSource -ReferencedAssemblies @('System.Drawing', 'System.Windows.Forms')
 [UuWin32Bridge]::InitDpiAwareness()
+$script:HeldVks = New-Object 'System.Collections.Generic.HashSet[int]'
 
 function Invoke-BridgeCommand($cmd) {
   $op = [string]$cmd.op
@@ -814,30 +815,71 @@ function Invoke-BridgeCommand($cmd) {
       $hwndTop = [int64]$cmd.hwndTop
       $restorePrev = [bool]$cmd.restorePreviousFocus
       $prevFg = [UuWin32Bridge]::GetForegroundHwndValue()
-      [void][UuWin32Bridge]::FocusWindowReliable($hwndTop, $false)
+      $focused = [UuWin32Bridge]::FocusWindowReliable($hwndTop, $false)
+      if (-not $focused) {
+        $actualFg = [UuWin32Bridge]::GetForegroundHwndValue()
+        return @{
+          ok = $false
+          code = 'window_focus_failed'
+          error = ("Failed to focus target window hwnd=" + $hwndTop + " before input injection (foreground hwnd=" + $actualFg + ").")
+          targetHwnd = $hwndTop
+          foregroundHwnd = $actualFg
+        }
+      }
 
       $hadMouseUp = $false
+      $needFocusRecheck = $false
+      $heldButtons = New-Object 'System.Collections.Generic.HashSet[string]'
       foreach ($step in $cmd.steps) {
         $sk = [string]$step.op
+        if ($sk -ne 'sleep' -and $sk -ne 'vk_up' -and $sk -ne 'mouse_up' -and $needFocusRecheck) {
+          $curFg = [UuWin32Bridge]::GetForegroundHwndValue()
+          if ($curFg -ne $hwndTop) {
+            foreach ($hb in @($heldButtons)) {
+              [UuWin32Bridge]::SendMouseButton([string]$hb, $true)
+            }
+            $heldButtons.Clear()
+            foreach ($hvk in @($script:HeldVks)) {
+              [UuWin32Bridge]::SendVirtualKey([int]$hvk, $true)
+            }
+            $script:HeldVks.Clear()
+            return @{
+              ok = $false
+              code = 'window_focus_failed'
+              error = ("Target window hwnd=" + $hwndTop + " lost focus mid-batch (foreground hwnd=" + $curFg + "); aborted before step=" + $sk + ".")
+              targetHwnd = $hwndTop
+              foregroundHwnd = $curFg
+            }
+          }
+          $needFocusRecheck = $false
+        }
         switch ($sk) {
           'mouse_move' {
             [UuWin32Bridge]::SendMouseMoveAbs([int]$step.x, [int]$step.y)
           }
           'mouse_down' {
-            [UuWin32Bridge]::SendMouseButton([string]$step.button, $false)
+            $btn = [string]$step.button
+            [void]$heldButtons.Add($btn)
+            [UuWin32Bridge]::SendMouseButton($btn, $false)
           }
           'mouse_up' {
-            [UuWin32Bridge]::SendMouseButton([string]$step.button, $true)
+            $btn = [string]$step.button
+            [UuWin32Bridge]::SendMouseButton($btn, $true)
+            [void]$heldButtons.Remove($btn)
             $hadMouseUp = $true
           }
           'wheel' {
             [UuWin32Bridge]::SendMouseWheel([int]$step.deltaX, [int]$step.deltaY)
           }
           'vk_down' {
-            [UuWin32Bridge]::SendVirtualKey([int]$step.vk, $false)
+            $vkCode = [int]$step.vk
+            [void]$script:HeldVks.Add($vkCode)
+            [UuWin32Bridge]::SendVirtualKey($vkCode, $false)
           }
           'vk_up' {
-            [UuWin32Bridge]::SendVirtualKey([int]$step.vk, $true)
+            $vkCode = [int]$step.vk
+            [UuWin32Bridge]::SendVirtualKey($vkCode, $true)
+            [void]$script:HeldVks.Remove($vkCode)
           }
           'unicode_text' {
             [UuWin32Bridge]::SendUnicodeString([string]$step.text)
@@ -845,15 +887,38 @@ function Invoke-BridgeCommand($cmd) {
           'clipboard_paste' {
             [System.Windows.Forms.Clipboard]::SetText([string]$step.text)
             [System.Threading.Thread]::Sleep(18)
+            $curFg = [UuWin32Bridge]::GetForegroundHwndValue()
+            if ($curFg -ne $hwndTop) {
+              foreach ($hb in @($heldButtons)) {
+                [UuWin32Bridge]::SendMouseButton([string]$hb, $true)
+              }
+              $heldButtons.Clear()
+              foreach ($hvk in @($script:HeldVks)) {
+                [UuWin32Bridge]::SendVirtualKey([int]$hvk, $true)
+              }
+              $script:HeldVks.Clear()
+              return @{
+                ok = $false
+                code = 'window_focus_failed'
+                error = ("Target window hwnd=" + $hwndTop + " lost focus before clipboard paste (foreground hwnd=" + $curFg + ").")
+                targetHwnd = $hwndTop
+                foregroundHwnd = $curFg
+              }
+            }
+            [void]$script:HeldVks.Add(0x11)
+            [void]$script:HeldVks.Add(0x56)
             [UuWin32Bridge]::SendVirtualKey(0x11, $false)
             [UuWin32Bridge]::SendVirtualKey(0x56, $false)
             [System.Threading.Thread]::Sleep(20)
             [UuWin32Bridge]::SendVirtualKey(0x56, $true)
             [UuWin32Bridge]::SendVirtualKey(0x11, $true)
+            [void]$script:HeldVks.Remove(0x56)
+            [void]$script:HeldVks.Remove(0x11)
           }
           'sleep' {
             $ms = [Math]::Max(1, [Math]::Min(10000, [int]$step.ms))
             [System.Threading.Thread]::Sleep($ms)
+            $needFocusRecheck = $true
           }
         }
       }
@@ -875,13 +940,31 @@ function Invoke-BridgeCommand($cmd) {
       }
     }
     'release_all' {
+      $allVks = New-Object 'System.Collections.Generic.HashSet[int]'
       foreach ($vk in @(0x10, 0xA0, 0xA1, 0x11, 0xA2, 0xA3, 0x12, 0xA4, 0xA5, 0x5B, 0x5C)) {
-        [UuWin32Bridge]::SendVirtualKey([int]$vk, $true)
+        [void]$allVks.Add([int]$vk)
       }
+      foreach ($vk in $script:HeldVks) {
+        [void]$allVks.Add([int]$vk)
+      }
+      if ($null -ne $cmd.extraVks) {
+        foreach ($evk in $cmd.extraVks) {
+          $ivk = [int]$evk
+          if ($ivk -ge 1 -and $ivk -le 254) {
+            [void]$allVks.Add($ivk)
+          }
+        }
+      }
+      $releasedVks = @()
+      foreach ($vk in $allVks) {
+        [UuWin32Bridge]::SendVirtualKey([int]$vk, $true)
+        $releasedVks += [int]$vk
+      }
+      $script:HeldVks.Clear()
       foreach ($btn in @('left', 'right', 'middle')) {
         [UuWin32Bridge]::SendMouseButton($btn, $true)
       }
-      return @{ ok = $true; released = $true }
+      return @{ ok = $true; released = $true; releasedVks = $releasedVks }
     }
     default {
       throw ("Unsupported bridge op: " + $op)
@@ -897,9 +980,21 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     $payload = $trimmed | ConvertFrom-Json
     $reqId = $payload.id
     $res = Invoke-BridgeCommand $payload
-    $envelope = @{ id = $reqId; ok = $true; result = $res }
-    [Console]::Out.WriteLine(($envelope | ConvertTo-Json -Compress -Depth 12))
-    [Console]::Out.Flush()
+    if ($res -is [hashtable] -and $res.ContainsKey('ok') -and $res.ok -eq $false) {
+      $errEnvelope = @{
+        id = $reqId
+        ok = $false
+        code = if ($res.ContainsKey('code')) { [string]$res.code } else { 'worker_command_failed' }
+        error = if ($res.ContainsKey('error')) { [string]$res.error } else { 'Win32 worker command failed' }
+        result = $res
+      }
+      [Console]::Out.WriteLine(($errEnvelope | ConvertTo-Json -Compress -Depth 6))
+      [Console]::Out.Flush()
+    } else {
+      $envelope = @{ id = $reqId; ok = $true; result = $res }
+      [Console]::Out.WriteLine(($envelope | ConvertTo-Json -Compress -Depth 12))
+      [Console]::Out.Flush()
+    }
   } catch {
     $errEnvelope = @{
       id = $reqId

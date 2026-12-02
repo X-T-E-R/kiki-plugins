@@ -111,6 +111,7 @@ export function createWin32SystemDriver({
   let idleTimer = null;
   const installCache = new Map();
   const installFlights = new Map();
+  const trackedHeldVks = new Set();
 
   function killProcessTree(proc) {
     if (!proc) return;
@@ -218,7 +219,13 @@ export function createWin32SystemDriver({
       if (msg.ok) {
         entry.resolve(msg.result);
       } else {
-        entry.reject(new Error(msg.error || 'Win32 worker command failed'));
+        const err = new Error(msg.error || 'Win32 worker command failed');
+        if (msg.code) err.code = msg.code;
+        if (msg.result && typeof msg.result === 'object') {
+          if (msg.result.foregroundHwnd !== undefined) err.foregroundHwnd = msg.result.foregroundHwnd;
+          if (msg.result.targetHwnd !== undefined) err.targetHwnd = msg.result.targetHwnd;
+        }
+        entry.reject(err);
       }
     });
 
@@ -372,36 +379,94 @@ export function createWin32SystemDriver({
     return { moved: res.moved || [] };
   }
 
-  async function performWindowAction({ hwnd, mode }) {
-    return callWorker({ op: 'window_action', hwnd: Number(hwnd), mode }, 8000);
+  async function performWindowAction({ hwnd, mode, signal }) {
+    return callWorker({ op: 'window_action', hwnd: Number(hwnd), mode }, 8000, { signal });
   }
 
-  async function getClipboardText() {
-    const res = await callWorker({ op: 'clipboard_get' }, 6000);
+  async function getClipboardText({ signal } = {}) {
+    const res = await callWorker({ op: 'clipboard_get' }, 6000, { signal });
     return String(res.text ?? '');
   }
 
-  async function setClipboardText(text) {
-    await callWorker({ op: 'clipboard_set', text: String(text ?? '') }, 6000);
+  async function setClipboardText(text, { signal } = {}) {
+    await callWorker({ op: 'clipboard_set', text: String(text ?? '') }, 6000, { signal });
     return { ok: true };
   }
 
   async function sendInputBatch({ hwnd, restorePreviousFocus = false, steps, signal }) {
-    return callWorker(
-      {
-        op: 'send_batch',
-        hwndTop: Number(hwnd),
-        restorePreviousFocus: Boolean(restorePreviousFocus),
-        steps,
-      },
-      25_000,
-      { signal },
-    );
+    const stepList = Array.isArray(steps) ? steps : [];
+    const newlyTrackedVks = new Set();
+    const downVks = new Set();
+    const upVks = new Set();
+    for (const step of stepList) {
+      if (!step) continue;
+      if (step.op === 'clipboard_paste') {
+        for (const pasteVk of [0x11, 0x56]) {
+          downVks.add(pasteVk);
+          upVks.add(pasteVk);
+          if (!trackedHeldVks.has(pasteVk)) {
+            newlyTrackedVks.add(pasteVk);
+            trackedHeldVks.add(pasteVk);
+          }
+        }
+        continue;
+      }
+      if (!Number.isInteger(step.vk) || step.vk < 1 || step.vk > 254) continue;
+      if (step.op === 'vk_down') {
+        downVks.add(step.vk);
+        if (!trackedHeldVks.has(step.vk)) {
+          newlyTrackedVks.add(step.vk);
+          trackedHeldVks.add(step.vk);
+        }
+      } else if (step.op === 'vk_up') {
+        upVks.add(step.vk);
+      }
+    }
+    let res;
+    try {
+      res = await callWorker(
+        {
+          op: 'send_batch',
+          hwndTop: Number(hwnd),
+          restorePreviousFocus: Boolean(restorePreviousFocus),
+          steps: stepList,
+        },
+        25_000,
+        { signal },
+      );
+    } catch (err) {
+      if (err?.code === 'window_focus_failed') {
+        for (const vk of newlyTrackedVks) trackedHeldVks.delete(vk);
+      }
+      throw err;
+    }
+    for (const vk of upVks) {
+      trackedHeldVks.delete(vk);
+    }
+    for (const vk of downVks) {
+      if (upVks.has(vk)) trackedHeldVks.delete(vk);
+    }
+    return res;
   }
 
-  async function releaseAllInputs({ signal } = {}) {
+  async function releaseAllInputs({ extraVks = [], signal } = {}) {
     if (hostPlatform !== 'win32') return { ok: true, released: false };
-    return callWorker({ op: 'release_all' }, 5_000, { signal });
+    const merged = new Set(trackedHeldVks);
+    if (Array.isArray(extraVks)) {
+      for (const vk of extraVks) {
+        if (Number.isInteger(vk) && vk >= 1 && vk <= 254) {
+          merged.add(vk);
+        }
+      }
+    }
+    const extraList = [...merged];
+    const res = await callWorker(
+      { op: 'release_all', ...(extraList.length > 0 ? { extraVks: extraList } : {}) },
+      5_000,
+      { signal },
+    );
+    trackedHeldVks.clear();
+    return res;
   }
 
   async function openClientExecutable(executablePath) {

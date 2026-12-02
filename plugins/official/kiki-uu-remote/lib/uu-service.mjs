@@ -372,6 +372,7 @@ export function createUuRemoteService({
   const dedupeStateBySession = new Map();
   const humanSummaryBySession = new Map();
   const activeActionControllers = new Map();
+  const heldWin32VksBySession = new Map();
   const pveTargetsById = new Map();
   const vncTargetsById = new Map();
   const pveFallbackToQmp = new Map(); // One-time per-session RFB -> QMP fallback cache (OQ5)
@@ -576,7 +577,7 @@ export function createUuRemoteService({
             if (entry && typeof entry === 'object') {
               takeoverBySession.set(sid, {
                 active: Boolean(entry.active),
-                controlledBy: entry.active ? (entry.controlledBy || 'human') : 'agent',
+                controlledBy: entry.active ? 'human' : 'agent',
                 reason: entry.reason || undefined,
                 updatedAtMs: Number(entry.updatedAtMs) || nowFn(),
               });
@@ -952,28 +953,32 @@ export function createUuRemoteService({
           await effectivePveDriver?.releaseAllInputs?.(sid);
         }
       } else {
-        await systemDriver?.releaseAllInputs?.();
+        const heldSet = heldWin32VksBySession.get(sid);
+        const extraVks = heldSet ? [...heldSet] : [];
+        heldWin32VksBySession.delete(sid);
+        await systemDriver?.releaseAllInputs?.(extraVks.length > 0 ? { extraVks } : undefined);
       }
     } catch {
       // Best-effort release on abort/takeover.
     }
   }
 
-  async function setTakeover({ targetId, sessionId, active, holder, reason, source = 'agent' } = {}, context = {}) {
+  async function setTakeover({ targetId, sessionId, active, reason, source = 'agent' } = {}, context = {}) {
     await syncPersistedState(context);
     const rawId = targetId || sessionId || selectedSessionId;
+    const effectiveSource = source === 'panel' ? 'panel' : 'agent';
     if (!rawId) {
       const topo = await inspectCombinedTopology(context?.settings ?? {}, context);
       if (topo.sessions.length === 1) {
-        return setTakeover({ sessionId: topo.sessions[0].id, active, holder, reason, source }, context);
+        return setTakeover({ sessionId: topo.sessions[0].id, active, reason, source: effectiveSource }, context);
       }
       throw new Error('Takeover requires a target sessionId (uu:<hwnd>, pve:<ssh_host>:<vmid>, or vnc:<host>:<port>).');
     }
     const sid = normalizeSessionId(rawId);
     const nextActive = Boolean(active);
-    const controlledBy = nextActive ? (holder === 'agent' ? 'human' : holder || 'human') : (holder || 'agent');
+    const controlledBy = nextActive ? 'human' : 'agent';
     const prev = takeoverBySession.get(sid);
-    if (source === 'agent' && !nextActive && prev?.active && prev.controlledBy === 'human') {
+    if (effectiveSource !== 'panel' && !nextActive && prev?.active && prev.controlledBy === 'human') {
       return {
         ok: false,
         status: 409,
@@ -984,6 +989,17 @@ export function createUuRemoteService({
         controlledBy: 'human',
         reason: prev.reason,
         message: `Cannot release Human Takeover on "${sid}" from an agent tool while held by the user. Ask the user to release takeover in the Preview Panel.`,
+      };
+    }
+    if (effectiveSource !== 'panel' && nextActive && prev?.active && prev.controlledBy === 'human') {
+      return {
+        ok: true,
+        targetId: sid,
+        sessionId: sid,
+        takeoverActive: true,
+        controlledBy: 'human',
+        reason: prev.reason,
+        changed: false,
       };
     }
     if (prev && prev.active === nextActive && prev.controlledBy === controlledBy && (!reason || prev.reason === String(reason))) {
@@ -1225,12 +1241,21 @@ export function createUuRemoteService({
     };
     const curLogicalW = curContent.width || session.canvasBounds?.width;
     const curLogicalH = curContent.height || session.canvasBounds?.height;
+    const stageOriginChanged = Boolean(
+      match.stageBounds &&
+      session.canvasBounds &&
+      Number.isFinite(session.canvasBounds.x) &&
+      Number.isFinite(session.canvasBounds.y) &&
+      (match.stageBounds.x !== session.canvasBounds.x ||
+        match.stageBounds.y !== session.canvasBounds.y),
+    );
     const stageChanged = Boolean(
-      match.stageSize &&
-      session.canvasBounds?.width > 0 &&
-      session.canvasBounds?.height > 0 &&
-      (match.stageSize.width !== session.canvasBounds.width ||
-        match.stageSize.height !== session.canvasBounds.height),
+      stageOriginChanged ||
+      (match.stageSize &&
+        session.canvasBounds?.width > 0 &&
+        session.canvasBounds?.height > 0 &&
+        (match.stageSize.width !== session.canvasBounds.width ||
+          match.stageSize.height !== session.canvasBounds.height)),
     );
 
     const geomChanged =
@@ -1435,9 +1460,11 @@ export function createUuRemoteService({
       });
       recordScreenshotHistory(session.id, {
         screenshotId,
+        imageSize: processed.imageSize,
         logicalSize: processed.logicalSize,
         contentRect: processed.contentRect,
         stageSize: { width: stageBounds.width, height: stageBounds.height },
+        stageBounds,
         cropBounds: processed.cropBounds,
         capturedAtMs,
         frameHash: processed.frameHash,
@@ -1531,9 +1558,11 @@ export function createUuRemoteService({
     });
     recordScreenshotHistory(session.id, {
       screenshotId,
+      imageSize: processed.imageSize,
       logicalSize: processed.logicalSize,
       contentRect: processed.contentRect,
       stageSize: { width: stageBounds.width, height: stageBounds.height },
+      stageBounds,
       cropBounds: processed.cropBounds,
       capturedAtMs,
       frameHash: processed.frameHash,
@@ -1610,7 +1639,7 @@ export function createUuRemoteService({
         const displacement = Math.hypot(cur.x - guardAnchor.x, cur.y - guardAnchor.y);
         if (displacement > thresholdPx) {
           const reason = `Physical cursor moved ${Math.round(displacement)}px (threshold ${thresholdPx}px)`;
-          await setTakeover({ sessionId: session.id, active: true, holder: 'human', reason }, context);
+          await setTakeover({ sessionId: session.id, active: true, reason, source: 'panel' }, context);
           return {
             blocked: true,
             code: 'human_takeover_active',
@@ -1679,6 +1708,56 @@ export function createUuRemoteService({
     };
   }
 
+  async function refreshPveVdagentStatus(session, { signal } = {}) {
+    const sid = normalizeSessionId(session.id);
+    const fallback = {
+      vdagentConfigured: Boolean(session.vdagentConfigured),
+      vdagentConnected: Boolean(session.vdagentConnected),
+    };
+    if (typeof effectivePveDriver?.probeStatus !== 'function') {
+      return fallback;
+    }
+    const target = pveTargetsById.get(sid) || parsePveTargetId(sid, { strict: false });
+    if (!target) return fallback;
+    try {
+      const live = await effectivePveDriver.probeStatus(target, {
+        probeResolution: false,
+        forceRefresh: true,
+        signal,
+      });
+      const vdagentConfigured = Boolean(live?.vdagentConfigured);
+      const vdagentConnected = Boolean(live?.vdagentConnected);
+      pveVdagentBySession.set(sid, { vdagentConfigured, vdagentConnected });
+      session.vdagentConfigured = vdagentConfigured;
+      session.vdagentConnected = vdagentConnected;
+      return { vdagentConfigured, vdagentConnected };
+    } catch (err) {
+      if (signal?.aborted || err?.name === 'AbortError' || isAbortForTakeover(err)) {
+        throw err;
+      }
+      // Fail closed on status probe failure so we never black-hole clipboard into QEMU VNC.
+      const closed = { vdagentConfigured: fallback.vdagentConfigured, vdagentConnected: false };
+      pveVdagentBySession.set(sid, closed);
+      session.vdagentConnected = false;
+      return closed;
+    }
+  }
+
+  function checkPostRpcTakeover(session, { signal, overrideHumanTakeover }) {
+    if (signal?.aborted) {
+      throw signal.reason || Object.assign(new Error('Aborted'), { name: 'AbortError' });
+    }
+    if (!overrideHumanTakeover) {
+      const tk = getTakeoverEntry(session.id);
+      if (tk.active) {
+        throw Object.assign(
+          new Error(`Human takeover engaged on ${session.id}${tk.reason ? ` (${tk.reason})` : ''}.`),
+          { code: 'human_takeover_active', name: 'AbortError' },
+        );
+      }
+    }
+  }
+
   async function tryPveQgaClipboardOrType(session, item, { sendPasteViaRfb = false, signal } = {}) {
     if (typeof effectivePveDriver?.probeQga !== 'function') {
       pveQgaAvailableBySession.set(session.id, false);
@@ -1690,17 +1769,29 @@ export function createUuRemoteService({
       return { handled: false, guestAgent: false };
     }
     if (item.kind === 'clipboard_get') {
-      const clip = await effectivePveDriver.qgaClipboardGet(session, { osType: qga.osType, signal });
+      const clip = await effectivePveDriver.qgaClipboardGet(session, {
+        osType: qga.osType,
+        isLegacyNt5: qga.isLegacyNt5,
+        signal,
+      });
       return { handled: true, guestAgent: true, result: { kind: 'clipboard_get', text: clip.text, mode: 'qga_guest_exec' } };
     }
     if (item.kind === 'clipboard_set') {
       const text = String(item.text ?? '');
-      const setRes = await effectivePveDriver.qgaClipboardSet(session, text, { osType: qga.osType, signal });
+      const setRes = await effectivePveDriver.qgaClipboardSet(session, text, {
+        osType: qga.osType,
+        isLegacyNt5: qga.isLegacyNt5,
+        signal,
+      });
       return { handled: true, guestAgent: true, result: { kind: 'clipboard_set', length: setRes.length, mode: 'qga_guest_exec' } };
     }
     if (item.kind === 'type') {
       const text = String(item.text ?? '');
-      await effectivePveDriver.qgaClipboardSet(session, text, { osType: qga.osType, signal });
+      await effectivePveDriver.qgaClipboardSet(session, text, {
+        osType: qga.osType,
+        isLegacyNt5: qga.isLegacyNt5,
+        signal,
+      });
       await sleep(40, signal);
       if (sendPasteViaRfb && effectiveRfbDriver) {
         await effectiveRfbDriver.executeActions(
@@ -1729,155 +1820,203 @@ export function createUuRemoteService({
     coordinateMode = 'normalized_1000',
     zoomRelative = false,
     overrideHumanTakeover = false,
+    observation = null,
     signal,
   }, context = {}) {
     const isPve = isPveTargetId(session.id) || session.provider === 'pve-qmp';
     const provider = isPve ? 'pve-qmp' : 'rfb';
     const transport = isPve ? 'pve-rfb' : 'rfb';
     const targetObj = isPve ? (pveTargetsById.get(session.id) || session) : (vncTargetsById.get(session.id) || session);
-    const lastObs = lastObservationBySession.get(session.id) || null;
+    const lastObs = observation || lastObservationBySession.get(session.id) || null;
 
     const results = [];
     let lastPoint = null;
     let rfbBytesSent = false;
 
-    for (let idx = 0; idx < actions.length; idx += 1) {
-      if (signal?.aborted) {
-        if (isAbortForTakeover(signal.reason)) {
-          return {
-            ok: false,
-            status: 409,
-            code: 'human_takeover_active',
-            effect: 'refused',
-            message: `Human takeover interrupted action batch on ${session.id}.`,
-            targetId: session.id,
-            sessionId: session.id,
-            provider,
-            transport,
-            executed: results.length,
-            results,
-            lastPoint,
-            takeoverActive: true,
-            controlledBy: 'human',
-          };
-        }
-        throw signal.reason;
-      }
+    const buildTakeoverRefused = (msg) => ({
+      ok: false,
+      status: 409,
+      code: 'human_takeover_active',
+      effect: 'refused',
+      message: msg || `Human takeover interrupted action batch on ${session.id}.`,
+      targetId: session.id,
+      sessionId: session.id,
+      provider,
+      transport,
+      executed: results.length,
+      results,
+      lastPoint,
+      takeoverActive: true,
+      controlledBy: 'human',
+    });
 
-      const item = actions[idx];
-      const needsClipboard = item.kind === 'clipboard_get'
-        || item.kind === 'clipboard_set'
-        || (item.kind === 'type' && (item.mode === 'clipboard' || !isAsciiOnlyText(item.text ?? '')));
+    const buildNonIdempotentFailure = (err) => ({
+      ok: false,
+      status: 502,
+      code: 'non_idempotent_transport_failure',
+      effect: results.length > 0 ? 'partial' : 'refused',
+      replaySuppressed: true,
+      message: err?.message || `RFB connection failed mid-batch on ${session.id}; non-idempotent input was NOT replayed.`,
+      targetId: session.id,
+      sessionId: session.id,
+      provider,
+      transport,
+      executed: results.length,
+      results,
+      lastPoint,
+      takeoverActive: getTakeoverEntry(session.id).active,
+    });
 
-      if (isPve && needsClipboard) {
-        const rfbCaps = await effectiveRfbDriver.getSessionCapabilities(targetObj).catch(() => null);
-        const rfbExtendedClipboardNegotiated = Boolean(rfbCaps?.unicodeClipboard);
-        const vdagentConfigured = Boolean(session.vdagentConfigured);
-        const vdagentConnected = Boolean(session.vdagentConnected);
-        const rfbConnected = rfbCaps?.connected !== false && rfbCaps != null;
-        const effectiveRfbUnicodeClipboard = rfbExtendedClipboardNegotiated && vdagentConnected;
+    const isTransportFailure = (err) => Boolean(
+      err?.failedBeforeSending ||
+      err?.replaySuppressed ||
+      err?.code === 'non_idempotent_transport_failure',
+    );
 
-        if (!vdagentConnected || (rfbConnected && !effectiveRfbUnicodeClipboard)) {
-          // Gate out QEMU VNC ExtendedClipboard black hole before sending any RFB clipboard packet.
-          const qgaAttempt = await tryPveQgaClipboardOrType(session, item, { sendPasteViaRfb: true, signal });
-          if (qgaAttempt.handled) {
-            rfbBytesSent = true;
-            results.push(qgaAttempt.result);
-            continue;
-          }
-          const reason = !vdagentConfigured
-            ? 'PVE VM has no qemu-vdagent chardev configured'
-            : !vdagentConnected
-              ? 'PVE VM qemu-vdagent chardev is configured but guest spice-vdagent is not connected (frontend-open=false)'
-              : 'RFB server did not negotiate ExtendedClipboard UTF-8 and QEMU Guest Agent is unavailable';
-          return {
-            ...createUnicodeUnsupportedPayload(session.id, {
-              rfbExtendedClipboardNegotiated,
-              vdagentConfigured,
-              vdagentConnected,
-              unicodeClipboard: false,
-              guestAgent: false,
-              clipboard: false,
-              reason,
-            }),
-            provider,
-            transport,
-            executed: results.length,
-            results,
-          };
-        }
-      }
+    try {
+      for (let idx = 0; idx < actions.length; idx += 1) {
+        checkPostRpcTakeover(session, { signal, overrideHumanTakeover });
 
-      try {
-        const stepRes = await effectiveRfbDriver.executeActions(targetObj, [item], {
-          coordinateMode,
-          zoomRelative,
-          lastObservation: lastObs,
-          allowLatin1Clipboard: false,
-          signal,
-        });
-        if (item.kind !== 'wait' && item.kind !== 'focus' && item.kind !== 'restore') {
-          rfbBytesSent = true;
-        }
-        if (stepRes.results?.length) results.push(...stepRes.results);
-        if (stepRes.lastPoint) lastPoint = stepRes.lastPoint;
-      } catch (err) {
-        if (isAbortForTakeover(err) || (signal?.aborted && isAbortForTakeover(signal.reason))) {
-          return {
-            ok: false,
-            status: 409,
-            code: 'human_takeover_active',
-            effect: 'refused',
-            message: `Human takeover interrupted action batch on ${session.id}.`,
-            targetId: session.id,
-            sessionId: session.id,
-            provider,
-            transport,
-            executed: results.length,
-            results,
-            lastPoint,
-            takeoverActive: true,
-            controlledBy: 'human',
-          };
-        }
-        if (err?.code === 'unicode_input_unsupported') {
-          if (isPve) {
-            const qgaAttempt = await tryPveQgaClipboardOrType(session, item, { sendPasteViaRfb: true, signal });
+        const item = actions[idx];
+        const needsClipboard = item.kind === 'clipboard_get'
+          || item.kind === 'clipboard_set'
+          || (item.kind === 'type' && (item.mode === 'clipboard' || !isAsciiOnlyText(item.text ?? '')));
+
+        if (isPve && needsClipboard) {
+          const freshVd = await refreshPveVdagentStatus(session, { signal });
+          checkPostRpcTakeover(session, { signal, overrideHumanTakeover });
+          const rfbCaps = await effectiveRfbDriver.getSessionCapabilities(targetObj).catch(() => null);
+          const rfbExtendedClipboardNegotiated = Boolean(rfbCaps?.unicodeClipboard);
+          const vdagentConfigured = Boolean(freshVd.vdagentConfigured);
+          const vdagentConnected = Boolean(freshVd.vdagentConnected);
+          const rfbConnected = rfbCaps?.connected !== false && rfbCaps != null;
+          const effectiveRfbUnicodeClipboard = rfbExtendedClipboardNegotiated && vdagentConnected;
+
+          if (!vdagentConnected || (rfbConnected && !effectiveRfbUnicodeClipboard)) {
+            // Gate out QEMU VNC ExtendedClipboard black hole before sending any RFB clipboard packet.
+            let qgaAttempt;
+            try {
+              qgaAttempt = await tryPveQgaClipboardOrType(session, item, { sendPasteViaRfb: true, signal });
+            } catch (qgaErr) {
+              if (isAbortForTakeover(qgaErr) || (signal?.aborted && isAbortForTakeover(signal.reason))) {
+                return buildTakeoverRefused();
+              }
+              if (isTransportFailure(qgaErr)) {
+                return buildNonIdempotentFailure(qgaErr);
+              }
+              throw qgaErr;
+            }
+            checkPostRpcTakeover(session, { signal, overrideHumanTakeover });
             if (qgaAttempt.handled) {
               rfbBytesSent = true;
               results.push(qgaAttempt.result);
               continue;
             }
+            const reason = !vdagentConfigured
+              ? 'PVE VM has no qemu-vdagent chardev configured'
+              : !vdagentConnected
+                ? 'PVE VM qemu-vdagent chardev is configured but guest spice-vdagent is not connected (frontend-open=false)'
+                : 'RFB server did not negotiate ExtendedClipboard UTF-8 and QEMU Guest Agent is unavailable';
+            return {
+              ...createUnicodeUnsupportedPayload(session.id, {
+                rfbExtendedClipboardNegotiated,
+                vdagentConfigured,
+                vdagentConnected,
+                unicodeClipboard: false,
+                guestAgent: false,
+                clipboard: false,
+                reason,
+              }),
+              provider,
+              transport,
+              executed: results.length,
+              results,
+            };
           }
-          const rfbCaps = isPve
-            ? await effectiveRfbDriver.getSessionCapabilities(targetObj).catch(() => null)
-            : null;
-          return {
-            ...createUnicodeUnsupportedPayload(session.id, {
-              ...(isPve
-                ? {
-                    rfbExtendedClipboardNegotiated: Boolean(rfbCaps?.unicodeClipboard),
-                    vdagentConfigured: Boolean(session.vdagentConfigured),
-                    vdagentConnected: Boolean(session.vdagentConnected),
-                  }
-                : {}),
-              unicodeClipboard: false,
-              guestAgent: false,
-              clipboard: false,
-              reason: err.message,
-            }),
-            provider,
-            transport,
-            executed: results.length,
-            results,
-          };
         }
-        // Only propagate fallback signal if PVE failed BEFORE sending any non-idempotent bytes
-        if (isPve && !rfbBytesSent && err?.failedBeforeSending) {
+
+        try {
+          const stepRes = await effectiveRfbDriver.executeActions(targetObj, [item], {
+            coordinateMode,
+            zoomRelative,
+            lastObservation: lastObs,
+            allowLatin1Clipboard: false,
+            signal,
+          });
+          checkPostRpcTakeover(session, { signal, overrideHumanTakeover });
+          if (item.kind !== 'wait' && item.kind !== 'focus' && item.kind !== 'restore') {
+            rfbBytesSent = true;
+          }
+          if (stepRes.results?.length) results.push(...stepRes.results);
+          if (stepRes.lastPoint) lastPoint = stepRes.lastPoint;
+        } catch (err) {
+          if (isAbortForTakeover(err) || (signal?.aborted && isAbortForTakeover(signal.reason))) {
+            return buildTakeoverRefused();
+          }
+          if (err?.code === 'unicode_input_unsupported') {
+            if (isPve) {
+              let qgaAttempt;
+              try {
+                qgaAttempt = await tryPveQgaClipboardOrType(session, item, { sendPasteViaRfb: true, signal });
+              } catch (qgaErr) {
+                if (isAbortForTakeover(qgaErr) || (signal?.aborted && isAbortForTakeover(signal.reason))) {
+                  return buildTakeoverRefused();
+                }
+                if (isTransportFailure(qgaErr)) {
+                  return buildNonIdempotentFailure(qgaErr);
+                }
+                throw qgaErr;
+              }
+              checkPostRpcTakeover(session, { signal, overrideHumanTakeover });
+              if (qgaAttempt.handled) {
+                rfbBytesSent = true;
+                results.push(qgaAttempt.result);
+                continue;
+              }
+            }
+            const rfbCaps = isPve
+              ? await effectiveRfbDriver.getSessionCapabilities(targetObj).catch(() => null)
+              : null;
+            return {
+              ...createUnicodeUnsupportedPayload(session.id, {
+                ...(isPve
+                  ? {
+                      rfbExtendedClipboardNegotiated: Boolean(rfbCaps?.unicodeClipboard),
+                      vdagentConfigured: Boolean(session.vdagentConfigured),
+                      vdagentConnected: Boolean(session.vdagentConnected),
+                    }
+                  : {}),
+                unicodeClipboard: false,
+                guestAgent: false,
+                clipboard: false,
+                reason: err.message,
+              }),
+              provider,
+              transport,
+              executed: results.length,
+              results,
+            };
+          }
+          // Allow automatic PVE RFB -> QMP fallback ONLY when ZERO actions have been committed.
+          if (isPve && results.length === 0 && !rfbBytesSent && err?.failedBeforeSending && !err?.replaySuppressed) {
+            throw Object.assign(err, { executed: 0, allowQmpFallback: true });
+          }
+          if (
+            (results.length > 0 || rfbBytesSent || err?.replaySuppressed || err?.code === 'non_idempotent_transport_failure') &&
+            isTransportFailure(err)
+          ) {
+            return buildNonIdempotentFailure(err);
+          }
           throw err;
         }
-        throw err;
       }
+
+      checkPostRpcTakeover(session, { signal, overrideHumanTakeover });
+    } catch (err) {
+      if (isAbortForTakeover(err) || (signal?.aborted && isAbortForTakeover(signal.reason))) {
+        return buildTakeoverRefused(err?.guard?.message);
+      }
+      throw err;
     }
 
     const tk = getTakeoverEntry(session.id);
@@ -1899,6 +2038,7 @@ export function createUuRemoteService({
     coordinateMode = 'normalized_1000',
     zoomRelative = false,
     overrideHumanTakeover = false,
+    observation = null,
     signal,
   }, context = {}) {
     const settings = context?.settings ?? {};
@@ -1913,7 +2053,7 @@ export function createUuRemoteService({
 
     const flushPending = async () => {
       if (pendingSteps.length === 0) return;
-      if (signal?.aborted) throw signal.reason;
+      checkPostRpcTakeover(session, { signal, overrideHumanTakeover });
       if (!overrideHumanTakeover) {
         const guard = await checkPhysicalTakeoverGuard(session, settings, context);
         if (guard.blocked) {
@@ -1925,20 +2065,22 @@ export function createUuRemoteService({
       pendingSteps = [];
       pendingResults = [];
       await effectivePveDriver.sendQmpSteps(session, stepsToSend, { signal });
+      checkPostRpcTakeover(session, { signal, overrideHumanTakeover });
       results.push(...resultsToCommit);
     };
 
     try {
       for (let idx = 0; idx < actions.length; idx += 1) {
-        if (signal?.aborted) throw signal.reason;
+        checkPostRpcTakeover(session, { signal, overrideHumanTakeover });
         const item = actions[idx];
         const kind = item.kind;
-        const lastObs = lastObservationBySession.get(session.id) || null;
+        const lastObs = observation || lastObservationBySession.get(session.id) || null;
 
         if (kind === 'wait') {
           await flushPending();
           const durationMs = Math.max(0, Math.min(30_000, Number(item.durationMs) || 250));
           await sleep(durationMs, signal);
+          checkPostRpcTakeover(session, { signal, overrideHumanTakeover });
           results.push({ kind: 'wait', durationMs });
           continue;
         }
@@ -1952,6 +2094,7 @@ export function createUuRemoteService({
         if (kind === 'clipboard_get' || kind === 'clipboard_set') {
           await flushPending();
           const qgaAttempt = await tryPveQgaClipboardOrType(session, item, { sendPasteViaRfb: false, signal });
+          checkPostRpcTakeover(session, { signal, overrideHumanTakeover });
           if (qgaAttempt.handled) {
             results.push(qgaAttempt.result);
             continue;
@@ -1976,6 +2119,7 @@ export function createUuRemoteService({
         if (kind === 'type' && (item.mode === 'clipboard' || !isAsciiOnlyText(item.text ?? ''))) {
           await flushPending();
           const qgaAttempt = await tryPveQgaClipboardOrType(session, item, { sendPasteViaRfb: false, signal });
+          checkPostRpcTakeover(session, { signal, overrideHumanTakeover });
           if (qgaAttempt.handled) {
             results.push(qgaAttempt.result);
             continue;
@@ -2037,6 +2181,7 @@ export function createUuRemoteService({
       }
 
       await flushPending();
+      checkPostRpcTakeover(session, { signal, overrideHumanTakeover });
     } catch (err) {
       if (isAbortForTakeover(err) || (signal?.aborted && isAbortForTakeover(signal.reason))) {
         return {
@@ -2079,6 +2224,7 @@ export function createUuRemoteService({
     zoomRelative = false,
     overrideHumanTakeover = false,
     allowClientHotkey = false,
+    observation = null,
   }, context = {}) {
     const settings = context?.settings ?? {};
     const { signal: effectiveSignal, cleanup: cleanupController } = registerSessionActionController(
@@ -2101,6 +2247,8 @@ export function createUuRemoteService({
             sessionId: session.id,
             provider: session.provider || 'uu-remote',
             transport: getTransportForSession(session),
+            executed: 0,
+            results: [],
             takeoverActive: true,
             controlledBy: 'human',
           };
@@ -2113,7 +2261,7 @@ export function createUuRemoteService({
       if (isVnc) {
         return await executeActionsOnRfbSession(
           session,
-          { actions, coordinateMode, zoomRelative, overrideHumanTakeover, signal: effectiveSignal },
+          { actions, coordinateMode, zoomRelative, overrideHumanTakeover, observation, signal: effectiveSignal },
           context,
         );
       }
@@ -2128,11 +2276,18 @@ export function createUuRemoteService({
           try {
             return await executeActionsOnRfbSession(
               session,
-              { actions, coordinateMode, zoomRelative, overrideHumanTakeover, signal: effectiveSignal },
+              { actions, coordinateMode, zoomRelative, overrideHumanTakeover, observation, signal: effectiveSignal },
               context,
             );
           } catch (rfbErr) {
-            if (rfbErr?.failedBeforeSending && !rfbErr?.replaySuppressed && !isAbortForTakeover(rfbErr) && !effectiveSignal.aborted) {
+            if (
+              rfbErr?.allowQmpFallback === true &&
+              rfbErr?.failedBeforeSending &&
+              !rfbErr?.replaySuppressed &&
+              rfbErr?.executed === 0 &&
+              !isAbortForTakeover(rfbErr) &&
+              !effectiveSignal.aborted
+            ) {
               pveFallbackToQmp.set(session.id, { reason: rfbErr?.message || String(rfbErr), atMs: nowFn() });
             } else {
               throw rfbErr;
@@ -2141,7 +2296,7 @@ export function createUuRemoteService({
         }
         return await executeActionsOnPveQmpSession(
           session,
-          { actions, coordinateMode, zoomRelative, overrideHumanTakeover, signal: effectiveSignal },
+          { actions, coordinateMode, zoomRelative, overrideHumanTakeover, observation, signal: effectiveSignal },
           context,
         );
       }
@@ -2156,6 +2311,12 @@ export function createUuRemoteService({
 
       let geometry = null;
       const ensureGeo = async () => {
+        if (observation?.contentRect) {
+          return {
+            stageBounds: observation.stageBounds || session.canvasBounds,
+            contentRect: observation.contentRect,
+          };
+        }
         if (!geometry) {
           geometry = await ensureFreshContentGeometry(session, settings, context);
         }
@@ -2172,7 +2333,7 @@ export function createUuRemoteService({
 
       const flushWin32Batch = async () => {
         if (pendingSteps.length === 0) return;
-        if (effectiveSignal.aborted) throw effectiveSignal.reason;
+        checkPostRpcTakeover(session, { signal: effectiveSignal, overrideHumanTakeover });
         if (!overrideHumanTakeover) {
           const midGuard = await checkPhysicalTakeoverGuard(session, settings, context);
           if (midGuard.blocked) {
@@ -2186,12 +2347,81 @@ export function createUuRemoteService({
         pendingResults = [];
         pendingFallbackCursor = null;
 
-        const batchRes = await systemDriver.sendInputBatch({
-          hwnd: session.hwnd,
-          restorePreviousFocus,
-          steps: stepsToSend,
-          signal: effectiveSignal,
-        });
+        const sid = normalizeSessionId(session.id);
+        const newlyTrackedVks = new Set();
+        const batchDownVks = new Set();
+        const batchUpVks = new Set();
+        let heldSet = heldWin32VksBySession.get(sid);
+        for (const step of stepsToSend) {
+          if (!step) continue;
+          if (step.op === 'clipboard_paste') {
+            for (const pasteVk of [0x11, 0x56]) {
+              batchDownVks.add(pasteVk);
+              batchUpVks.add(pasteVk);
+              if (!heldSet) {
+                heldSet = new Set();
+                heldWin32VksBySession.set(sid, heldSet);
+              }
+              if (!heldSet.has(pasteVk)) {
+                newlyTrackedVks.add(pasteVk);
+                heldSet.add(pasteVk);
+              }
+            }
+            continue;
+          }
+          if (!Number.isInteger(step.vk) || step.vk < 1 || step.vk > 254) continue;
+          if (step.op === 'vk_down') {
+            batchDownVks.add(step.vk);
+            if (!heldSet) {
+              heldSet = new Set();
+              heldWin32VksBySession.set(sid, heldSet);
+            }
+            if (!heldSet.has(step.vk)) {
+              newlyTrackedVks.add(step.vk);
+              heldSet.add(step.vk);
+            }
+          } else if (step.op === 'vk_up') {
+            batchUpVks.add(step.vk);
+          }
+        }
+
+        let batchRes;
+        try {
+          batchRes = await systemDriver.sendInputBatch({
+            hwnd: session.hwnd,
+            restorePreviousFocus,
+            steps: stepsToSend,
+            signal: effectiveSignal,
+          });
+        } catch (err) {
+          if (err?.code === 'window_focus_failed' && heldSet) {
+            for (const vk of newlyTrackedVks) heldSet.delete(vk);
+            if (heldSet.size === 0) heldWin32VksBySession.delete(sid);
+          }
+          throw err;
+        }
+        if (batchRes && batchRes.ok === false) {
+          if (batchRes.code === 'window_focus_failed' && heldSet) {
+            for (const vk of newlyTrackedVks) heldSet.delete(vk);
+            if (heldSet.size === 0) heldWin32VksBySession.delete(sid);
+          }
+          throw Object.assign(
+            new Error(batchRes.error || batchRes.message || `Win32 input batch failed on ${session.id}.`),
+            {
+              code: batchRes.code || 'win32_input_failed',
+              foregroundHwnd: batchRes.foregroundHwnd,
+              targetHwnd: batchRes.targetHwnd,
+            },
+          );
+        }
+        if (heldSet) {
+          for (const vk of batchUpVks) heldSet.delete(vk);
+          for (const vk of batchDownVks) {
+            if (batchUpVks.has(vk)) heldSet.delete(vk);
+          }
+          if (heldSet.size === 0) heldWin32VksBySession.delete(sid);
+        }
+        checkPostRpcTakeover(session, { signal: effectiveSignal, overrideHumanTakeover });
         const anchorX = batchRes?.cursor?.x ?? fallbackCursor?.x;
         const anchorY = batchRes?.cursor?.y ?? fallbackCursor?.y;
         if (Number.isFinite(anchorX) && Number.isFinite(anchorY)) {
@@ -2202,23 +2432,25 @@ export function createUuRemoteService({
 
       try {
         for (let idx = 0; idx < actions.length; idx += 1) {
-          if (effectiveSignal.aborted) throw effectiveSignal.reason;
+          checkPostRpcTakeover(session, { signal: effectiveSignal, overrideHumanTakeover });
 
           const item = actions[idx];
           const kind = item.kind;
-          const lastObs = lastObservationBySession.get(session.id) || null;
+          const lastObs = observation || lastObservationBySession.get(session.id) || null;
 
           if (kind === 'wait') {
             await flushWin32Batch();
             const durationMs = Math.max(0, Math.min(30_000, Number(item.durationMs) || 250));
             await sleep(durationMs, effectiveSignal);
+            checkPostRpcTakeover(session, { signal: effectiveSignal, overrideHumanTakeover });
             results.push({ kind: 'wait', durationMs });
             continue;
           }
 
           if (kind === 'clipboard_get') {
             await flushWin32Batch();
-            const text = await systemDriver.getClipboardText();
+            const text = await systemDriver.getClipboardText({ signal: effectiveSignal });
+            checkPostRpcTakeover(session, { signal: effectiveSignal, overrideHumanTakeover });
             results.push({ kind: 'clipboard_get', text });
             continue;
           }
@@ -2226,14 +2458,26 @@ export function createUuRemoteService({
           if (kind === 'clipboard_set') {
             await flushWin32Batch();
             const text = String(item.text ?? '');
-            await systemDriver.setClipboardText(text);
+            await systemDriver.setClipboardText(text, { signal: effectiveSignal });
+            checkPostRpcTakeover(session, { signal: effectiveSignal, overrideHumanTakeover });
             results.push({ kind: 'clipboard_set', length: text.length });
             continue;
           }
 
           if (kind === 'focus' || kind === 'restore') {
             await flushWin32Batch();
-            const winRes = await systemDriver.performWindowAction({ hwnd: session.hwnd, mode: kind });
+            const winRes = await systemDriver.performWindowAction({
+              hwnd: session.hwnd,
+              mode: kind,
+              signal: effectiveSignal,
+            });
+            checkPostRpcTakeover(session, { signal: effectiveSignal, overrideHumanTakeover });
+            if (kind === 'focus' && !winRes?.focused) {
+              throw Object.assign(
+                new Error(`Failed to focus target window ${session.id}.`),
+                { code: 'window_focus_failed', targetHwnd: session.hwnd },
+              );
+            }
             if (kind === 'restore') {
               session.state = 'active';
               if (winRes.clientBounds?.width > 0) session.canvasBounds = winRes.clientBounds;
@@ -2251,8 +2495,8 @@ export function createUuRemoteService({
           const compiled = compileWin32StepsForAction(item, {
             coordinateMode,
             zoomRelative,
-            stageBounds: geo?.stageBounds || session.canvasBounds,
-            contentRect: geo?.contentRect || lastContentRectBySession.get(session.id) || null,
+            stageBounds: observation?.stageBounds || geo?.stageBounds || session.canvasBounds,
+            contentRect: observation?.contentRect || geo?.contentRect || lastContentRectBySession.get(session.id) || null,
             lastObservation: lastObs,
             allowClientHotkey,
           });
@@ -2270,6 +2514,7 @@ export function createUuRemoteService({
         }
 
         await flushWin32Batch();
+        checkPostRpcTakeover(session, { signal: effectiveSignal, overrideHumanTakeover });
       } catch (err) {
         if (isAbortForTakeover(err) || (effectiveSignal.aborted && isAbortForTakeover(effectiveSignal.reason))) {
           return {
@@ -2287,6 +2532,24 @@ export function createUuRemoteService({
             lastPoint,
             takeoverActive: true,
             controlledBy: 'human',
+          };
+        }
+        if (err?.code === 'window_focus_failed') {
+          return {
+            ok: false,
+            status: 409,
+            code: 'window_focus_failed',
+            effect: 'refused',
+            message: err.message || `Failed to focus target window ${session.id} before input injection.`,
+            targetId: session.id,
+            sessionId: session.id,
+            provider: 'uu-remote',
+            transport: 'uu-win32',
+            executed: results.length,
+            results,
+            lastPoint,
+            ...(err.foregroundHwnd !== undefined ? { foregroundHwnd: err.foregroundHwnd } : {}),
+            takeoverActive: getTakeoverEntry(session.id).active,
           };
         }
         throw err;
@@ -2337,26 +2600,47 @@ export function createUuRemoteService({
     return null;
   }
 
+  function buildDedupeSignature(obs) {
+    if (!obs?.frameHash) return null;
+    const sb = obs.stageBounds || {};
+    const l = obs.logicalSize || {};
+    const cr = obs.contentRect || {};
+    const img = obs.imageSize || {};
+    const cb = obs.cropBounds;
+    const cropPart = cb ? `${cb.x},${cb.y},${cb.width},${cb.height}` : 'full';
+    const overlayPart = obs.overlay === 'grid' ? 'grid' : 'none';
+    return [
+      obs.frameHash,
+      `S:${sb.x || 0},${sb.y || 0},${sb.width || 0}x${sb.height || 0}`,
+      `L:${l.width || 0}x${l.height || 0}`,
+      `C:${cr.x || 0},${cr.y || 0},${cr.width || 0}x${cr.height || 0}`,
+      `I:${img.width || 0}x${img.height || 0}`,
+      `Z:${cropPart}`,
+      `O:${overlayPart}`,
+    ].join('|');
+  }
+
   function applyDedupeUnchanged(sessionId, obs, dedupeUnchanged) {
     const sid = normalizeSessionId(sessionId);
     let state = dedupeStateBySession.get(sid);
     if (!state) {
-      state = { lastHash: null, streak: 0 };
+      state = { lastKey: null, streak: 0 };
       dedupeStateBySession.set(sid, state);
     }
 
+    const sig = buildDedupeSignature(obs);
     if (!dedupeUnchanged) {
-      state.lastHash = obs.frameHash;
+      state.lastKey = sig;
       state.streak = 0;
       return { deduped: false, unchanged: false, unchangedStreak: 0 };
     }
 
-    if (state.lastHash && obs.frameHash && state.lastHash === obs.frameHash && state.streak < DEDUPE_UNCHANGED_MAX_STREAK) {
+    if (state.lastKey && sig && state.lastKey === sig && state.streak < DEDUPE_UNCHANGED_MAX_STREAK) {
       state.streak += 1;
       return { deduped: true, unchanged: true, unchangedStreak: state.streak };
     }
 
-    state.lastHash = obs.frameHash;
+    state.lastKey = sig;
     state.streak = 0;
     return { deduped: false, unchanged: false, unchangedStreak: 0 };
   }
@@ -2439,7 +2723,6 @@ export function createUuRemoteService({
         {
           sessionId: args.sessionId,
           active: args.active,
-          holder: args.active ? 'human' : 'agent',
           reason: args.reason,
           source: 'agent',
         },
@@ -2541,7 +2824,7 @@ export function createUuRemoteService({
     } else if (args.sessionId && isVncTargetId(args.sessionId)) {
       session = await resolveExplicitVncTarget(args.sessionId);
     } else {
-      const topo = await inspectCombinedTopology(settings, context);
+      const topo = await inspectCombinedTopology(settings, context, { force: Boolean(args.screenshotId) });
       session = await resolveTargetSession(args.sessionId, topo, context);
     }
 
@@ -2593,6 +2876,7 @@ export function createUuRemoteService({
     }
 
     // Opt-in screenshotId geometry guard (OQ3: enforced strictly only when caller supplies screenshotId).
+    let matchedObservation = null;
     if (args.screenshotId !== undefined && args.screenshotId !== null && String(args.screenshotId).trim() !== '') {
       const geomCheck = validateScreenshotIdGeometry(session, String(args.screenshotId).trim());
       if (!geomCheck.ok) {
@@ -2603,6 +2887,7 @@ export function createUuRemoteService({
           latencyMs: Math.max(0, Math.round(nowFn() - startedAtMs)),
         };
       }
+      matchedObservation = geomCheck.entry;
     }
 
     const actions = Array.isArray(args.actions) && args.actions.length > 0
@@ -2654,6 +2939,7 @@ export function createUuRemoteService({
         // Agent tool calls may never silently bypass a human-held takeover lock; only verified panel actions may.
         overrideHumanTakeover: Boolean(fromHumanPanel && args.overrideHumanTakeover),
         allowClientHotkey: Boolean(args.allowClientHotkey),
+        observation: matchedObservation,
       },
       context,
     );
@@ -2764,7 +3050,7 @@ export function createUuRemoteService({
     return topo;
   }
 
-  async function launchAction(args = {}, context = {}) {
+  async function launchAction(args = {}, context = {}, { fromHumanPanel = false } = {}) {
     await syncPersistedState(context);
     const settings = context?.settings ?? {};
     const action = args?.action;
@@ -2958,6 +3244,25 @@ export function createUuRemoteService({
     if (action === 'disconnect' || action === 'disconnect_device') {
       const vncTarget = extractVncTargetInput(args);
       if (vncTarget) {
+        const tk = getTakeoverEntry(vncTarget.id);
+        if (!fromHumanPanel && tk.active && tk.controlledBy === 'human') {
+          return {
+            ok: false,
+            status: 409,
+            code: 'human_takeover_active',
+            effect: 'refused',
+            action,
+            provider: 'rfb',
+            transport: 'rfb',
+            deviceId: vncTarget.id,
+            targetId: vncTarget.id,
+            sessionId: vncTarget.id,
+            takeoverActive: true,
+            controlledBy: 'human',
+            reason: tk.reason,
+            message: `Cannot disconnect "${vncTarget.id}" while Human Takeover is active. Ask the user to release takeover or disconnect from the UU Remote panel.`,
+          };
+        }
         const removed = vncTargetsById.delete(vncTarget.id);
         takeoverBySession.delete(vncTarget.id);
         invalidateSessionGeometry(vncTarget.id);
@@ -2981,6 +3286,25 @@ export function createUuRemoteService({
 
       const pveTarget = extractPveTargetInput(args);
       if (pveTarget) {
+        const tk = getTakeoverEntry(pveTarget.id);
+        if (!fromHumanPanel && tk.active && tk.controlledBy === 'human') {
+          return {
+            ok: false,
+            status: 409,
+            code: 'human_takeover_active',
+            effect: 'refused',
+            action,
+            provider: 'pve-qmp',
+            transport: getTransportForSession({ id: pveTarget.id, provider: 'pve-qmp' }),
+            deviceId: pveTarget.id,
+            targetId: pveTarget.id,
+            sessionId: pveTarget.id,
+            takeoverActive: true,
+            controlledBy: 'human',
+            reason: tk.reason,
+            message: `Cannot disconnect "${pveTarget.id}" while Human Takeover is active. Ask the user to release takeover or disconnect from the UU Remote panel.`,
+          };
+        }
         const removed = pveTargetsById.delete(pveTarget.id);
         takeoverBySession.delete(pveTarget.id);
         invalidateSessionGeometry(pveTarget.id);
@@ -3110,16 +3434,21 @@ export function createUuRemoteService({
     } else if (body.targetId && isVncTargetId(body.targetId)) {
       session = await resolveExplicitVncTarget(body.targetId);
     } else {
-      const topo = await inspectCombinedTopology(context?.settings ?? {}, context);
+      const topo = await inspectCombinedTopology(context?.settings ?? {}, context, { force: Boolean(body.screenshotId) });
       session = await resolveTargetSession(body.targetId, topo, context);
     }
     const actions = Array.isArray(body.actions) ? body.actions : [];
     if (actions.length === 0) {
-      throw new Error('POST /v1/act requires a non-empty actions array.');
+      throw Object.assign(new Error('POST /v1/act requires a non-empty actions array.'), {
+        statusCode: 400,
+        code: 'bad_request',
+      });
     }
+    let matchedObservation = null;
     if (body.screenshotId) {
       const check = validateScreenshotIdGeometry(session, String(body.screenshotId).trim());
       if (!check.ok) return check;
+      matchedObservation = check.entry;
     }
     const started = nowFn();
     const res = await executeActionsOnSession(
@@ -3130,6 +3459,7 @@ export function createUuRemoteService({
         zoomRelative: Boolean(body.zoomRelative),
         overrideHumanTakeover: Boolean(fromHumanPanel && body.overrideHumanTakeover),
         allowClientHotkey: Boolean(body.allowClientHotkey),
+        observation: matchedObservation,
       },
       context,
     );
@@ -3203,28 +3533,31 @@ export function createUuRemoteService({
         {
           sessionId: sid,
           active: true,
-          holder: 'human',
           reason: 'Interactive input from UU Remote workspace panel',
+          source: 'panel',
         },
         context,
       ).catch(() => {});
     }
 
     if (event.type === 'pointer') {
-      if (event.op === 1 && typeof recordHumanPanelAction === 'function') {
+      const sent = effectiveRfbDriver.sendLivePointer?.(target, event) ?? false;
+      if (sent && event.op === 1 && typeof recordHumanPanelAction === 'function') {
         recordHumanPanelAction(sid, { kind: 'click', x: event.norm1000X, y: event.norm1000Y });
       }
-      return effectiveRfbDriver.sendLivePointer?.(target, event) ?? false;
+      return sent;
     }
     if (event.type === 'wheel') {
-      recordHumanPanelAction(sid, { kind: 'scroll', deltaY: event.deltaY });
-      return effectiveRfbDriver.sendLiveWheel?.(target, event) ?? false;
+      const sent = effectiveRfbDriver.sendLiveWheel?.(target, event) ?? false;
+      if (sent) recordHumanPanelAction(sid, { kind: 'scroll', deltaY: event.deltaY });
+      return sent;
     }
     if (event.type === 'key') {
-      if (event.down) {
+      const sent = effectiveRfbDriver.sendLiveRawKey?.(target, event) ?? false;
+      if (sent && event.down) {
         recordHumanPanelAction(sid, { kind: 'key', key: event.code || event.key });
       }
-      return effectiveRfbDriver.sendLiveRawKey?.(target, event) ?? false;
+      return sent;
     }
     return false;
   }

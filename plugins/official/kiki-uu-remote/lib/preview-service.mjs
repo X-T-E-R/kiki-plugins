@@ -24,12 +24,13 @@ export function packStreamPngFrame({
   contentRect,
   contentTrimmed = false,
   takeoverActive = false,
+  streamEpoch = 0,
 }) {
   const header = Buffer.allocUnsafe(16);
   header[0] = STREAM_MAGIC_0;
   header[1] = STREAM_MAGIC_1;
   header[2] = (contentTrimmed ? 1 : 0) | (takeoverActive ? 2 : 0);
-  header[3] = 0;
+  header[3] = Number(streamEpoch) & 0xff;
   header.writeUInt16BE(Math.min(65535, Math.max(1, imageSize.width)), 4);
   header.writeUInt16BE(Math.min(65535, Math.max(1, imageSize.height)), 6);
   header.writeUInt16BE(Math.min(65535, Math.max(1, logicalSize.width)), 8);
@@ -360,9 +361,10 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
     }
   }
 
-  async function performAction(input = {}, context = {}) {
+  async function performAction(input = {}, context = {}, options = {}) {
     await ensureProviderBus(context);
     const kind = input.action;
+    const fromHumanPanel = options?.fromHumanPanel === true && input.fromHumanPanel !== false;
     try {
       if (kind === 'select') {
         const res = await uuService.manageSessions({ action: 'select', sessionId: input.sessionId }, context);
@@ -381,44 +383,50 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
           {
             sessionId: input.sessionId,
             active: Boolean(input.active),
-            holder: input.active ? 'human' : 'agent',
             reason: input.reason || (input.active ? 'Locked from UU Remote workspace panel' : undefined),
-            source: 'panel',
+            source: fromHumanPanel ? 'panel' : 'agent',
           },
           context,
         );
-        invalidateStateCaches();
-        nudgeStreams(res.sessionId || input.sessionId, 20);
+        if (res?.ok !== false) {
+          invalidateStateCaches();
+          nudgeStreams(res.sessionId || input.sessionId, 20);
+        }
         return res;
       }
       if (kind === 'rescueOffscreen') {
         const res = await uuService.launchAction(
           { action: 'recover_offscreen', sessionId: input.sessionId },
           context,
+          { fromHumanPanel },
         );
-        invalidateStateCaches();
-        nudgeStreams(input.sessionId || null, 45);
+        if (res?.ok !== false) {
+          invalidateStateCaches();
+          nudgeStreams(input.sessionId || null, 45);
+        }
         return res;
       }
       if (kind === 'openClient') {
-        const res = await uuService.launchAction({ action: 'open_client', waitForWindowMs: 1500 }, context);
-        invalidateStateCaches();
+        const res = await uuService.launchAction({ action: 'open_client', waitForWindowMs: 1500 }, context, { fromHumanPanel });
+        if (res?.ok !== false) invalidateStateCaches();
         return res;
       }
       if (kind === 'connectDevice') {
         const res = await uuService.launchAction(
           { action: 'connect_device', deviceId: input.deviceId, waitForWindowMs: 4000 },
           context,
+          { fromHumanPanel },
         );
-        invalidateStateCaches();
+        if (res?.ok !== false) invalidateStateCaches();
         return res;
       }
       if (kind === 'disconnectDevice') {
         const res = await uuService.launchAction(
           { action: 'disconnect_device', deviceId: input.deviceId },
           context,
+          { fromHumanPanel },
         );
-        invalidateStateCaches();
+        if (res?.ok !== false) invalidateStateCaches();
         return res;
       }
       if (kind === 'connectPve') {
@@ -430,9 +438,12 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
             label: input.label,
           },
           context,
+          { fromHumanPanel },
         );
-        invalidateStateCaches();
-        nudgeStreams(res.sessionId || null, 25);
+        if (res?.ok !== false) {
+          invalidateStateCaches();
+          nudgeStreams(res.sessionId || null, 25);
+        }
         return res;
       }
       if (kind === 'connectVnc') {
@@ -446,9 +457,12 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
             label: input.label,
           },
           context,
+          { fromHumanPanel },
         );
-        invalidateStateCaches();
-        nudgeStreams(res.sessionId || null, 25);
+        if (res?.ok !== false) {
+          invalidateStateCaches();
+          nudgeStreams(res.sessionId || null, 25);
+        }
         return res;
       }
       if (kind === 'disconnectTarget') {
@@ -456,8 +470,9 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
         const res = await uuService.launchAction(
           { action: 'disconnect', deviceId: targetId },
           context,
+          { fromHumanPanel },
         );
-        invalidateStateCaches();
+        if (res?.ok !== false) invalidateStateCaches();
         return res;
       }
       if (kind === 'clipboardGet') {
@@ -466,10 +481,10 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
             sessionId: input.sessionId,
             action: 'clipboard_get',
             observeAfter: false,
-            overrideHumanTakeover: true,
+            overrideHumanTakeover: fromHumanPanel,
           },
           context,
-          { fromHumanPanel: true },
+          { fromHumanPanel },
         );
       }
       if (kind === 'clipboardSet') {
@@ -479,10 +494,10 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
             action: 'clipboard_set',
             text: input.text,
             observeAfter: false,
-            overrideHumanTakeover: true,
+            overrideHumanTakeover: fromHumanPanel,
           },
           context,
-          { fromHumanPanel: true },
+          { fromHumanPanel },
         );
       }
       if (kind === 'restore' || kind === 'focus') {
@@ -491,16 +506,15 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
             sessionId: input.sessionId,
             action: kind,
             observeAfter: false,
-            overrideHumanTakeover: true,
+            overrideHumanTakeover: fromHumanPanel,
           },
           context,
-          { fromHumanPanel: true },
+          { fromHumanPanel },
         );
-        nudgeStreams(res.sessionId || input.sessionId, 45);
+        if (res?.ok !== false) nudgeStreams(res.sessionId || input.sessionId, 45);
         return res;
       }
       if (kind === 'input') {
-        const fromHumanPanel = input.fromHumanPanel !== false;
         if (fromHumanPanel) {
           const alreadyLocked = typeof uuService.getTakeoverEntry === 'function'
             ? uuService.getTakeoverEntry(input.sessionId)?.active === true
@@ -511,8 +525,8 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
                 {
                   sessionId: input.sessionId,
                   active: true,
-                  holder: 'human',
                   reason: 'Interactive input from UU Remote workspace panel',
+                  source: 'panel',
                 },
                 context,
               )
@@ -550,26 +564,35 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
           context,
           { fromHumanPanel },
         );
-        if (fromHumanPanel && typeof uuService.recordHumanPanelAction === 'function') {
-          uuService.recordHumanPanelAction(res.sessionId || input.sessionId, {
-            kind: input.subAction === 'paste' ? 'paste' : normalizedSubAction,
-            x: input.x,
-            y: input.y,
-            startX: input.startX,
-            startY: input.startY,
-            endX: input.endX,
-            endY: input.endY,
-            button: input.button,
-            count: input.count,
-            deltaX: input.deltaX,
-            deltaY: input.deltaY,
-            text: input.text,
-            submit: input.submit,
-            key: input.key,
-            keys: input.keys,
-          });
+        const hasExecutedWork = Number.isInteger(res?.executed) && res.executed > 0;
+        if (fromHumanPanel && res && res.ok !== false && hasExecutedWork && typeof uuService.recordHumanPanelAction === 'function') {
+          const targetSid = res.sessionId || input.sessionId;
+          if (normalizedSubAction) {
+            uuService.recordHumanPanelAction(targetSid, {
+              kind: input.subAction === 'paste' ? 'paste' : normalizedSubAction,
+              x: input.x,
+              y: input.y,
+              startX: input.startX,
+              startY: input.startY,
+              endX: input.endX,
+              endY: input.endY,
+              button: input.button,
+              count: input.count,
+              deltaX: input.deltaX,
+              deltaY: input.deltaY,
+              text: input.text,
+              submit: input.submit,
+              key: input.key,
+              keys: input.keys,
+            });
+          } else if (Array.isArray(input.actions)) {
+            const limit = typeof res.executed === 'number' ? Math.min(input.actions.length, res.executed) : input.actions.length;
+            for (let i = 0; i < limit; i += 1) {
+              uuService.recordHumanPanelAction(targetSid, input.actions[i]);
+            }
+          }
         }
-        nudgeStreams(res.sessionId || input.sessionId, 35);
+        if (res?.ok !== false) nudgeStreams(res.sessionId || input.sessionId, 35);
         return res;
       }
       return { ok: false, error: `Unsupported UU Remote panel action: ${String(kind)}` };
@@ -603,14 +626,16 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
     let lastSentFrameHash = null;
     let lastFrameSentAtMs = 0;
     let lastTelemetryAtMs = 0;
+    let backpressureUntilMs = 0;
     let usingDirtyRectStream = false;
     let coalescedBounds = null;
     let outboundSeq = 0;
 
-    const sendDirtyPacket = (buf) => {
+    const sendDirtyPacket = (buf, epoch = targetEpoch) => {
       outboundSeq = (outboundSeq + 1) >>> 0;
-      const out = Buffer.isBuffer(buf) ? Buffer.from(buf) : Buffer.from(buf);
+      const out = Buffer.from(buf);
       if (out.length >= 6) {
+        out[1] = (out[1] & 0x03) | ((Number(epoch) & 0x3f) << 2);
         out.writeUInt32BE(outboundSeq, 2);
       }
       return streamSession.sendBinary(out);
@@ -657,15 +682,17 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
     const emitTelemetry = (payload) => {
       if (closed) return;
       lastTelemetryAtMs = nowFn();
-      streamSession.sendText?.(JSON.stringify({ type: 'telemetry', ...payload }));
+      streamSession.sendText?.(JSON.stringify({ type: 'telemetry', streamEpoch: targetEpoch, ...payload }));
     };
 
     const flushCoalescedDirtyBounds = () => {
       dirtyFlushTimer = null;
       if (closed || paused || !usingDirtyRectStream || !coalescedBounds) return;
+      const now = nowFn();
       const buffered = streamSession.bufferedAmount?.() ?? 0;
-      if (buffered > DIRTY_COALESCE_BUFFERED_BYTES) {
-        dirtyFlushTimer = setTimeout(flushCoalescedDirtyBounds, Math.max(16, Math.round(1000 / Math.max(1, fps))));
+      if (buffered > DIRTY_COALESCE_BUFFERED_BYTES || now < backpressureUntilMs) {
+        const waitMs = Math.max(16, Math.round(1000 / Math.max(1, fps)), backpressureUntilMs - now);
+        dirtyFlushTimer = setTimeout(flushCoalescedDirtyBounds, waitMs);
         dirtyFlushTimer.unref?.();
         return;
       }
@@ -673,11 +700,11 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
       coalescedBounds = null;
       const pkt = uuService.buildRfbCoalescedBoundsPacket?.(targetSessionId, bounds);
       if (pkt) {
-        const ok = sendDirtyPacket(pkt);
-        if (ok !== false) {
-          lastFrameSentAtMs = nowFn();
-        } else {
-          needFullKeyframe = true;
+        const ok = sendDirtyPacket(pkt, targetEpoch);
+        const sentAt = nowFn();
+        lastFrameSentAtMs = sentAt;
+        if (ok === false) {
+          backpressureUntilMs = sentAt + Math.max(40, Math.round(1000 / Math.max(1, fps)));
         }
       } else {
         dirtySinceLastFrame = true;
@@ -698,10 +725,11 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
 
       if (typeof uuService.subscribeSessionClipboard === 'function') {
         unsubscribeClipboard = uuService.subscribeSessionClipboard(sid, (clipEvt) => {
-          if (closed || !clipEvt?.text) return;
+          if (closed || targetSessionId !== sid || !clipEvt?.text) return;
           streamSession.sendText?.(JSON.stringify({
             type: 'remoteClipboard',
             sessionId: sid,
+            streamEpoch: targetEpoch,
             text: clipEvt.text,
             updatedAtMs: clipEvt.updatedAtMs || nowFn(),
           }));
@@ -710,7 +738,7 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
 
       if (typeof uuService.subscribeSessionUpdates !== 'function') return;
       unsubscribeRfb = uuService.subscribeSessionUpdates(sid, (evt) => {
-        if (closed) return;
+        if (closed || targetSessionId !== sid) return;
         if (evt?.resized) {
           needFullKeyframe = true;
           coalescedBounds = null;
@@ -729,9 +757,10 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
             const minIntervalMs = Math.round(1000 / Math.max(1, fps));
             const now = nowFn();
             const buffered = streamSession.bufferedAmount?.() ?? 0;
-            if (!hasRects || buffered > DIRTY_COALESCE_BUFFERED_BYTES || coalescedBounds || (now - lastFrameSentAtMs < minIntervalMs - 2)) {
+            const underBackpressure = now < backpressureUntilMs;
+            if (!hasRects || buffered > DIRTY_COALESCE_BUFFERED_BYTES || underBackpressure || coalescedBounds || (now - lastFrameSentAtMs < minIntervalMs - 2)) {
               coalescedBounds = mergeRectBounds(coalescedBounds, fallbackBounds || { x: 0, y: 0, width: lastMeta.width || 1024, height: lastMeta.height || 768 });
-              if (!hasRects && buffered <= DIRTY_COALESCE_BUFFERED_BYTES && now - lastFrameSentAtMs >= minIntervalMs - 2) {
+              if (!hasRects && !underBackpressure && buffered <= DIRTY_COALESCE_BUFFERED_BYTES && now - lastFrameSentAtMs >= minIntervalMs - 2) {
                 if (dirtyFlushTimer) {
                   clearTimeout(dirtyFlushTimer);
                   dirtyFlushTimer = null;
@@ -740,7 +769,7 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
                 return;
               }
               if (!dirtyFlushTimer) {
-                const waitMs = Math.max(8, minIntervalMs - (now - lastFrameSentAtMs));
+                const waitMs = Math.max(8, minIntervalMs - (now - lastFrameSentAtMs), backpressureUntilMs - now);
                 dirtyFlushTimer = setTimeout(flushCoalescedDirtyBounds, waitMs);
                 dirtyFlushTimer.unref?.();
               }
@@ -755,29 +784,29 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
               fbHeight: evt.height || lastMeta.height || 768,
               keyFrame: false,
               takeoverActive: tkActive,
+              streamEpoch: targetEpoch,
               rects: evt.rects,
             });
-            const ok = sendDirtyPacket(pkt);
+            const ok = sendDirtyPacket(pkt, targetEpoch);
+            lastFrameSentAtMs = now;
+            lastMeta.width = evt.width || lastMeta.width;
+            lastMeta.height = evt.height || lastMeta.height;
+            lastMeta.takeoverActive = tkActive;
             if (ok === false) {
-              needFullKeyframe = true;
-              scheduleNext(40);
-            } else {
-              lastFrameSentAtMs = now;
-              lastMeta.width = evt.width || lastMeta.width;
-              lastMeta.height = evt.height || lastMeta.height;
-              lastMeta.takeoverActive = tkActive;
-              if (now - lastTelemetryAtMs >= TELEMETRY_HEARTBEAT_MS) {
-                emitTelemetry({
-                  unchanged: false,
-                  sessionId: sid,
-                  transport: lastMeta.transport,
-                  captureMs: 0,
-                  width: lastMeta.width,
-                  height: lastMeta.height,
-                  capabilities: lastMeta.capabilities,
-                  takeoverActive: tkActive,
-                });
-              }
+              backpressureUntilMs = now + Math.max(40, minIntervalMs);
+            }
+            if (now - lastTelemetryAtMs >= TELEMETRY_HEARTBEAT_MS) {
+              emitTelemetry({
+                unchanged: false,
+                sessionId: sid,
+                streamEpoch: targetEpoch,
+                transport: lastMeta.transport,
+                captureMs: 0,
+                width: lastMeta.width,
+                height: lastMeta.height,
+                capabilities: lastMeta.capabilities,
+                takeoverActive: tkActive,
+              });
             }
             return;
           }
@@ -888,7 +917,7 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
               endY: decoded.norm1000Y,
               button,
               fromHumanPanel: true,
-            }, context).catch(() => {});
+            }, context, { fromHumanPanel: true }).catch(() => {});
           } else {
             const subAction = button === 'right' ? 'right_click' : (start.clickCount >= 2 ? 'double_click' : 'click');
             void performAction({
@@ -900,7 +929,7 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
               button,
               count: start.clickCount,
               fromHumanPanel: true,
-            }, context).catch(() => {});
+            }, context, { fromHumanPanel: true }).catch(() => {});
           }
         }
       } else if (decoded.type === 'wheel') {
@@ -913,7 +942,7 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
           deltaX: decoded.deltaX,
           deltaY: decoded.deltaY,
           fromHumanPanel: true,
-        }, context).catch(() => {});
+        }, context, { fromHumanPanel: true }).catch(() => {});
       } else if (decoded.type === 'key' && decoded.down) {
         const keyToken = decoded.key || decoded.code;
         if (keyToken) {
@@ -923,7 +952,7 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
             subAction: 'key',
             keys: [keyToken],
             fromHumanPanel: true,
-          }, context).catch(() => {});
+          }, context, { fromHumanPanel: true }).catch(() => {});
         }
       }
     });
@@ -939,13 +968,15 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
       if (msg.type === 'requestKeyframe') {
         needFullKeyframe = true;
         coalescedBounds = null;
-        if (!inFlight) scheduleNext(5);
+        if (!paused && !inFlight) scheduleNext(5);
         return;
       }
-      const switchSessionInPlace = (nextId) => {
+      const switchSessionInPlace = (nextId, requestedEpoch) => {
         const cleanId = String(nextId || '').trim();
         if (!cleanId || cleanId === targetSessionId) return;
-        targetEpoch += 1;
+        targetEpoch = Number.isInteger(requestedEpoch) && requestedEpoch > targetEpoch
+          ? requestedEpoch
+          : targetEpoch + 1;
         if (activeCaptureAbort) {
           try { activeCaptureAbort.abort(new Error('Session switched')); } catch {}
           activeCaptureAbort = null;
@@ -954,6 +985,7 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
         cachedSession = null;
         lastTopoAt = 0;
         lastSentFrameHash = null;
+        backpressureUntilMs = 0;
         usingDirtyRectStream = false;
         needFullKeyframe = true;
         coalescedBounds = null;
@@ -964,16 +996,21 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
           dirtyFlushTimer = null;
         }
         bindRfbSubscription(targetSessionId);
+        streamSession.sendText?.(JSON.stringify({
+          type: 'sessionSwitched',
+          sessionId: targetSessionId,
+          streamEpoch: targetEpoch,
+        }));
         if (!paused) scheduleNext(0);
       };
 
       if (msg.type === 'selectSession' && msg.sessionId) {
-        switchSessionInPlace(msg.sessionId);
+        switchSessionInPlace(msg.sessionId, msg.streamEpoch);
         return;
       }
       if (msg.type === 'configure') {
         if (msg.sessionId && String(msg.sessionId) !== targetSessionId) {
-          switchSessionInPlace(msg.sessionId);
+          switchSessionInPlace(msg.sessionId, msg.streamEpoch);
         }
         if (Number.isFinite(msg.maxWidth)) maxWidth = Math.max(320, Math.min(2560, msg.maxWidth));
         if (Number.isFinite(msg.maxHeight)) maxHeight = Math.max(240, Math.min(1600, msg.maxHeight));
@@ -981,8 +1018,8 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
         if (typeof msg.paused === 'boolean') {
           paused = msg.paused;
           if (!paused && !inFlight) {
-            if (usingDirtyRectStream && coalescedBounds) flushCoalescedDirtyBounds();
-            else scheduleNext(15);
+            if (usingDirtyRectStream && !needFullKeyframe && coalescedBounds) flushCoalescedDirtyBounds();
+            else scheduleNext(needFullKeyframe ? 5 : 15);
           }
         }
         return;
@@ -1000,6 +1037,7 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
             fromHumanPanel: true,
           },
           context,
+          { fromHumanPanel: true },
         ).catch(() => {});
       }
     });
@@ -1007,8 +1045,10 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
     const pumpFrame = async () => {
       if (closed) return;
       const intervalMs = Math.round(1000 / Math.max(1, fps));
-      const runForced = forceSingleFrame || needFullKeyframe;
-      if ((paused && !runForced) || inFlight) {
+      const explicitSingleFrame = forceSingleFrame;
+      const runForced = explicitSingleFrame || needFullKeyframe;
+      const forcedWhilePaused = paused && explicitSingleFrame;
+      if ((paused && !explicitSingleFrame) || inFlight) {
         scheduleNext(intervalMs);
         return;
       }
@@ -1023,6 +1063,7 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
       const sessionIdAtStart = targetSessionId;
       const started = nowFn();
       const isRemote = isRemoteSessionId(sessionIdAtStart);
+      let backpressuredThisTick = false;
 
       // Fast dirty-rect heartbeat & keyframe recovery path once active on RFB
       if (usingDirtyRectStream && !needFullKeyframe) {
@@ -1043,6 +1084,7 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
           emitTelemetry({
             unchanged: true,
             sessionId: sessionIdAtStart,
+            streamEpoch: epochAtStart,
             transport: capInfo?.transport || lastMeta.transport,
             captureMs: 0,
             width: lastMeta.width,
@@ -1073,6 +1115,7 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
           emitTelemetry({
             unchanged: true,
             sessionId: sessionIdAtStart,
+            streamEpoch: epochAtStart,
             transport: capInfo?.transport || lastMeta.transport,
             captureMs: 0,
             width: lastMeta.width,
@@ -1096,6 +1139,7 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
         || targetEpoch !== epochAtStart
         || targetSessionId !== sessionIdAtStart
         || captureAbort.signal.aborted;
+      const isPausedAfterStart = () => paused && !forcedWhilePaused;
 
       try {
         let session = cachedSession;
@@ -1126,43 +1170,55 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
                 ? await uuService.getSessionTransportAndCapabilities(session.id).catch(() => null)
                 : null;
               if (isStale()) return;
+              if (isPausedAfterStart()) {
+                needFullKeyframe = true;
+                dirtySinceLastFrame = true;
+                return;
+              }
               const tkActive = typeof uuService.getTakeoverEntry === 'function'
                 ? Boolean(uuService.getTakeoverEntry(session.id)?.active)
                 : false;
-              const sent = sendDirtyPacket(kf.packet);
-              if (sent !== false) {
-                usingDirtyRectStream = true;
-                needFullKeyframe = false;
-                coalescedBounds = null;
-                lastFrameSentAtMs = nowFn();
-                lastMeta = {
-                  transport: capInfo?.transport || session.transport,
-                  width: kf.width,
-                  height: kf.height,
-                  takeoverActive: tkActive,
-                  capabilities: capInfo?.capabilities || kf.capabilities || null,
-                };
-                bindRfbSubscription(session.id);
-                emitTelemetry({
-                  unchanged: false,
-                  sessionId: session.id,
-                  transport: lastMeta.transport,
-                  captureMs,
-                  width: kf.width,
-                  height: kf.height,
-                  capabilities: lastMeta.capabilities,
-                  takeoverActive: tkActive,
-                });
-                if (targetEpoch === epochAtStart) {
-                  inFlight = false;
-                  scheduleNext(TELEMETRY_HEARTBEAT_MS);
-                }
-                return;
+              const sent = sendDirtyPacket(kf.packet, epochAtStart);
+              const sentAt = nowFn();
+              usingDirtyRectStream = true;
+              needFullKeyframe = false;
+              coalescedBounds = null;
+              lastFrameSentAtMs = sentAt;
+              if (sent === false) {
+                backpressureUntilMs = sentAt + Math.max(40, intervalMs);
               }
+              lastMeta = {
+                transport: capInfo?.transport || session.transport,
+                width: kf.width,
+                height: kf.height,
+                takeoverActive: tkActive,
+                capabilities: capInfo?.capabilities || kf.capabilities || null,
+              };
+              bindRfbSubscription(session.id);
+              emitTelemetry({
+                unchanged: false,
+                sessionId: session.id,
+                streamEpoch: epochAtStart,
+                transport: lastMeta.transport,
+                captureMs,
+                width: kf.width,
+                height: kf.height,
+                capabilities: lastMeta.capabilities,
+                takeoverActive: tkActive,
+              });
+              if (targetEpoch === epochAtStart) {
+                inFlight = false;
+                scheduleNext(TELEMETRY_HEARTBEAT_MS);
+              }
+              return;
             }
           }
 
           if (isStale()) return;
+          if (isPausedAfterStart()) {
+            dirtySinceLastFrame = true;
+            return;
+          }
           usingDirtyRectStream = false;
           needFullKeyframe = false;
 
@@ -1185,6 +1241,10 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
             ? await uuService.getSessionTransportAndCapabilities(session.id).catch(() => null)
             : null;
           if (isStale()) return;
+          if (isPausedAfterStart()) {
+            dirtySinceLastFrame = true;
+            return;
+          }
           const capabilities = capInfo?.capabilities || null;
 
           lastMeta = {
@@ -1201,6 +1261,7 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
                 emitTelemetry({
                   unchanged: true,
                   sessionId: session.id,
+                  streamEpoch: epochAtStart,
                   transport,
                   captureMs,
                   width: obs.logicalSize.width,
@@ -1210,21 +1271,19 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
                 });
               }
             } else {
-              const packet = packStreamPngFrame(obs);
+              const packet = packStreamPngFrame({ ...obs, streamEpoch: epochAtStart });
               const sent = streamSession.sendBinary(packet);
-              if (sent === false) {
-                if (targetEpoch === epochAtStart) {
-                  inFlight = false;
-                  dirtySinceLastFrame = true;
-                  scheduleNext(intervalMs * 2);
-                }
-                return;
-              }
+              const sentAt = nowFn();
               lastSentFrameHash = frameHash;
-              lastFrameSentAtMs = nowFn();
+              lastFrameSentAtMs = sentAt;
+              if (sent === false) {
+                backpressuredThisTick = true;
+                backpressureUntilMs = sentAt + Math.max(40, intervalMs * 2);
+              }
               emitTelemetry({
                 unchanged: false,
                 sessionId: session.id,
+                streamEpoch: epochAtStart,
                 transport,
                 captureMs,
                 width: obs.logicalSize.width,
@@ -1239,6 +1298,7 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
             JSON.stringify({
               type: 'sessionState',
               sessionId: session.id,
+              streamEpoch: epochAtStart,
               state: session.state,
             }),
           );
@@ -1272,6 +1332,8 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
       const isActiveRfbPush = cachedSession && (cachedSession.transport === 'pve-rfb' || cachedSession.transport === 'rfb');
       if ((usingDirtyRectStream || isActiveRfbPush) && !dirtySinceLastFrame && !needFullKeyframe) {
         scheduleNext(TELEMETRY_HEARTBEAT_MS);
+      } else if (backpressuredThisTick) {
+        scheduleNext(Math.max(50, intervalMs * 2));
       } else {
         scheduleNext(Math.max(25, intervalMs - elapsed));
       }
@@ -1283,6 +1345,7 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
       protocol: 'uu-png-stream-v1',
       dirtyRectSupported: allowDirtyRects,
       sessionId: initialSession.id,
+      streamEpoch: targetEpoch,
       label: initialSession.label,
       transport: initialSession.transport || 'uu-win32',
       width: initialSession.canvasBounds.width,
@@ -1298,7 +1361,7 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
       case 'frame':
         return captureFrame(body, context);
       case 'action':
-        return performAction(body, context);
+        return performAction(body, context, { fromHumanPanel: true });
       default:
         return { ok: false, error: `Unsupported panel action: ${String(action)}` };
     }

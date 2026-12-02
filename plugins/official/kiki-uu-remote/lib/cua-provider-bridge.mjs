@@ -68,33 +68,79 @@ function verifyBearerToken(authHeader, expectedToken) {
   return timingSafeEqual(a, b);
 }
 
-async function readJsonBody(req) {
-  const chunks = [];
-  let total = 0;
-  for await (const chunk of req) {
-    total += chunk.length;
-    if (total > MAX_JSON_BODY_BYTES) {
-      throw Object.assign(new Error('Request JSON body exceeds 1 MiB limit.'), { statusCode: 413 });
-    }
-    chunks.push(chunk);
-  }
-  if (total === 0) return {};
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
-  if (!raw) return {};
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-  } catch {
-    throw Object.assign(new Error('Invalid JSON request body.'), { statusCode: 400 });
-  }
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    let exceeded = false;
+
+    const finishReject = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+
+    const finishResolve = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+
+    req.on('data', (chunk) => {
+      if (exceeded) return;
+      total += chunk.length;
+      if (total > MAX_JSON_BODY_BYTES) {
+        exceeded = true;
+        chunks.length = 0;
+        finishReject(
+          Object.assign(new Error('Request JSON body exceeds 1 MiB limit.'), {
+            statusCode: 413,
+            code: 'payload_too_large',
+          }),
+        );
+        return;
+      }
+      chunks.push(chunk);
+    });
+
+    req.on('end', () => {
+      if (settled || exceeded) return;
+      if (total === 0) {
+        finishResolve({});
+        return;
+      }
+      const raw = Buffer.concat(chunks).toString('utf8').trim();
+      if (!raw) {
+        finishResolve({});
+        return;
+      }
+      try {
+        const parsed = JSON.parse(raw);
+        finishResolve(parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {});
+      } catch {
+        finishReject(Object.assign(new Error('Invalid JSON request body.'), { statusCode: 400, code: 'bad_request' }));
+      }
+    });
+
+    req.on('error', (err) => {
+      finishReject(err);
+    });
+
+    req.on('aborted', () => {
+      finishReject(Object.assign(new Error('Request aborted by client.'), { statusCode: 400, code: 'bad_request' }));
+    });
+  });
 }
 
-function sendJson(res, statusCode, payload) {
+function sendJson(res, statusCode, payload, { close = false } = {}) {
+  if (res.headersSent || res.writableEnded || res.destroyed) return;
   const body = Buffer.from(JSON.stringify(payload), 'utf8');
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': String(body.length),
     'Cache-Control': 'no-store',
+    ...(close ? { Connection: 'close' } : {}),
   });
   res.end(body);
 }
@@ -216,20 +262,29 @@ export function createCuaProviderBridge({
   }
 
   async function handleHttpRequest(req, res) {
-    if (!isLoopbackRemoteAddress(req.socket?.remoteAddress)) {
-      sendJson(res, 403, { ok: false, code: 'loopback_required', message: 'Loopback requests only.' });
-      return;
-    }
-
-    if (!verifyBearerToken(req.headers.authorization, authToken)) {
-      sendJson(res, 401, { ok: false, code: 'unauthorized', message: 'Invalid or missing Bearer token.' });
-      return;
-    }
-
-    const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
-    const pathname = urlObj.pathname;
-
     try {
+      if (!isLoopbackRemoteAddress(req.socket?.remoteAddress)) {
+        sendJson(res, 403, { ok: false, code: 'loopback_required', message: 'Loopback requests only.' });
+        return;
+      }
+
+      if (!verifyBearerToken(req.headers.authorization, authToken)) {
+        sendJson(res, 401, { ok: false, code: 'unauthorized', message: 'Invalid or missing Bearer token.' });
+        return;
+      }
+
+      let pathname;
+      try {
+        const rawUrl = typeof req.url === 'string' && req.url.length > 0 ? req.url : '/';
+        if (!rawUrl.startsWith('/')) {
+          throw new TypeError('Request target must be an origin-form path starting with "/".');
+        }
+        const urlObj = new URL(rawUrl, 'http://127.0.0.1');
+        pathname = urlObj.pathname;
+      } catch {
+        throw Object.assign(new Error('Malformed request URL.'), { statusCode: 400, code: 'bad_request' });
+      }
+
       if (req.method === 'GET' && pathname === '/v1/health') {
         sendJson(res, 200, {
           ok: true,
@@ -255,6 +310,12 @@ export function createCuaProviderBridge({
 
       if (req.method === 'POST' && pathname === '/v1/act') {
         const body = await readJsonBody(req);
+        if (!Array.isArray(body.actions) || body.actions.length === 0) {
+          throw Object.assign(new Error('POST /v1/act requires a non-empty actions array.'), {
+            statusCode: 400,
+            code: 'bad_request',
+          });
+        }
         const fromHumanPanel = verifyBearerToken(
           req.headers['x-kiki-human-panel-token'] ? `Bearer ${String(req.headers['x-kiki-human-panel-token'])}` : '',
           humanPanelToken,
@@ -273,7 +334,13 @@ export function createCuaProviderBridge({
           humanPanelToken,
         );
         const result = await uuService.setTakeover(
-          { ...body, source: fromHumanPanel ? 'panel' : 'agent' },
+          {
+            targetId: body.targetId,
+            sessionId: body.sessionId,
+            active: body.active,
+            reason: body.reason,
+            source: fromHumanPanel ? 'panel' : 'agent',
+          },
           latestContext,
         );
         if (result.ok === false) {
@@ -298,12 +365,21 @@ export function createCuaProviderBridge({
 
       sendJson(res, 404, { ok: false, code: 'not_found', message: `Unknown route: ${req.method} ${pathname}` });
     } catch (error) {
-      const code = error?.statusCode || 500;
-      sendJson(res, code, {
-        ok: false,
-        code: code === 400 ? 'bad_request' : 'provider_error',
-        message: error?.message || String(error),
-      });
+      const statusCode = Number.isInteger(error?.statusCode) && error.statusCode >= 400
+        ? error.statusCode
+        : 500;
+      const errCode = error?.code
+        || (statusCode === 413 ? 'payload_too_large' : statusCode === 400 ? 'bad_request' : 'provider_error');
+      sendJson(
+        res,
+        statusCode,
+        {
+          ok: false,
+          code: errCode,
+          message: error?.message || String(error),
+        },
+        { close: statusCode === 413 },
+      );
     }
   }
 
@@ -352,7 +428,14 @@ export function createCuaProviderBridge({
       activeLeasePath = targetLeasePath;
 
       const srv = http.createServer((req, res) => {
-        void handleHttpRequest(req, res);
+        handleHttpRequest(req, res).catch((err) => {
+          sendJson(
+            res,
+            500,
+            { ok: false, code: 'provider_error', message: err?.message || String(err) },
+            { close: true },
+          );
+        });
       });
 
       await new Promise((resolve, reject) => {

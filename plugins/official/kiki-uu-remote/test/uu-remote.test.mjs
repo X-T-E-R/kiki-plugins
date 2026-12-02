@@ -301,7 +301,7 @@ test('manifest, sync-manifest --check, validateRegistration, packageFiles, and r
 
   const manifest = JSON.parse(await readFile(path.join(PLUGIN_ROOT, 'kimi.plugin.json'), 'utf8'));
   assert.equal(manifest.name, 'kiki-uu-remote');
-  assert.equal(manifest.version, '0.4.2');
+  assert.equal(manifest.version, '0.4.3');
   assert.equal(entryModule.__FAST_PANEL_BOOT_V2__, true);
   assert.equal(manifest.license, 'MIT');
   assert.equal(manifest['x-kiki'].activation, 'app');
@@ -2656,12 +2656,12 @@ test('v0.3.0 Frame Audit B4: Human Takeover AbortController aborts in-flight bat
   // Record human panel interactions and verify debounced aggregation on uu_sessions + takeover release
   const previewService = createUuPreviewService({ uuService: service });
   t.after(() => previewService.dispose());
-  await previewService.performAction({ action: 'input', sessionId: 'uu:24780134', subAction: 'click', x: 100, y: 100, fromHumanPanel: true });
-  await previewService.performAction({ action: 'input', sessionId: 'uu:24780134', subAction: 'click', x: 104, y: 102, fromHumanPanel: true });
-  await previewService.performAction({ action: 'input', sessionId: 'uu:24780134', subAction: 'type', text: 'abc', fromHumanPanel: true });
-  await previewService.performAction({ action: 'input', sessionId: 'uu:24780134', subAction: 'type', text: 'def', submit: true, fromHumanPanel: true });
-  await previewService.performAction({ action: 'input', sessionId: 'uu:24780134', subAction: 'scroll', deltaY: 120, fromHumanPanel: true });
-  await previewService.performAction({ action: 'input', sessionId: 'uu:24780134', subAction: 'scroll', deltaY: 120, fromHumanPanel: true });
+  await previewService.handlePanelRequest('action', { action: 'input', sessionId: 'uu:24780134', subAction: 'click', x: 100, y: 100, fromHumanPanel: true });
+  await previewService.handlePanelRequest('action', { action: 'input', sessionId: 'uu:24780134', subAction: 'click', x: 104, y: 102, fromHumanPanel: true });
+  await previewService.handlePanelRequest('action', { action: 'input', sessionId: 'uu:24780134', subAction: 'type', text: 'abc', fromHumanPanel: true });
+  await previewService.handlePanelRequest('action', { action: 'input', sessionId: 'uu:24780134', subAction: 'type', text: 'def', submit: true, fromHumanPanel: true });
+  await previewService.handlePanelRequest('action', { action: 'input', sessionId: 'uu:24780134', subAction: 'scroll', deltaY: 120, fromHumanPanel: true });
+  await previewService.handlePanelRequest('action', { action: 'input', sessionId: 'uu:24780134', subAction: 'scroll', deltaY: 120, fromHumanPanel: true });
 
   const listed = await service.manageSessions({ action: 'list', includeDevices: false });
   const sess = listed.sessions.find((s) => s.id === 'uu:24780134');
@@ -4234,4 +4234,1405 @@ test('Track 2 H2, M1, L3: RFB oversized framebuffer rejected before alloc, dispo
   // L3: windows_mshta_clipboard_set uses pure hex-encoded UTF-16LE instead of json.dumps in javascript: URL
   assert.match(REMOTE_PYTHON_BRIDGE, /encode\("utf-16le"\)\.hex\(\)/);
   assert.doesNotMatch(REMOTE_PYTHON_BRIDGE, /window\.clipboardData\.setData\('Text',\{js_str\}\)/);
+});
+
+test('v0.4.3 F1: takeover holder stripping, disconnect lock guard, explicit preview privilege, failed summary suppression, and slots error status', async (t) => {
+  const dir = await makeTempDir(t, 'audit-f1-');
+  const busDir = path.join(dir, 'bus');
+  const { driver, state } = createMockDriverFixture();
+
+  let rfbDisconnects = 0;
+  let pveDisconnects = 0;
+  const mockRfb = {
+    onResize() {},
+    setVncPassword() {},
+    clearVncPassword() {},
+    subscribeUpdates() { return () => {}; },
+    async ensureConnected(target) {
+      return { targetId: target.id, framebuffer: { width: 320, height: 240 }, client: { connected: true, name: 'VNC-Lock' } };
+    },
+    async getSessionCapabilities() {
+      return { connected: true, unicodeClipboard: false, width: 320, height: 240, name: 'VNC-Lock' };
+    },
+    async captureRgba() {
+      const data = new Uint8Array(320 * 240 * 4).fill(200);
+      return { width: 320, height: 240, data, image: { width: 320, height: 240, data }, frameSeq: 1, stageBounds: { x: 0, y: 0, width: 320, height: 240 } };
+    },
+    async executeActions() {
+      const err = new Error('no clipboard');
+      err.code = 'unicode_input_unsupported';
+      throw err;
+    },
+    async releaseAllInputs() { return { ok: true }; },
+    async disconnectTarget() { rfbDisconnects += 1; },
+    async dispose() {},
+  };
+  const mockPve = {
+    async probeStatus(target) {
+      return { vmid: target.vmid, vmStatus: 'running', running: true, vmName: 'vm-lock', width: 320, height: 240, vdagentConfigured: false, vdagentConnected: false };
+    },
+    async probeQga() { return { available: false }; },
+    async disconnectHost() { pveDisconnects += 1; },
+    async dispose() {},
+  };
+
+  const uuService = createUuRemoteService({
+    systemDriver: driver,
+    pveDriver: mockPve,
+    rfbDriver: mockRfb,
+    stateDir: dir,
+  });
+  const previewService = createUuPreviewService({ uuService });
+  const slots = createUuSlotHandlers(previewService);
+  const bridge = createCuaProviderBridge({
+    uuService,
+    env: { KIKI_CUA_BUS_DIR: busDir },
+    heartbeatMs: 0,
+  });
+  t.after(async () => {
+    await bridge.stop();
+    await previewService.dispose();
+    await uuService.dispose();
+  });
+
+  const leaseInfo = await bridge.start({});
+  const lease = JSON.parse(await readFile(leaseInfo.leasePath, 'utf8'));
+  const agentHeaders = {
+    Authorization: `Bearer ${lease.authToken}`,
+    'Content-Type': 'application/json',
+  };
+
+  // 1. Bridge POST /v1/takeover strips untrusted holder and derives controlledBy='human'
+  const spoofLockRes = await fetch(`${lease.endpoint}/v1/takeover`, {
+    method: 'POST',
+    headers: agentHeaders,
+    body: JSON.stringify({ targetId: 'uu:24780134', active: true, holder: 'custom_spoof', reason: 'Agent lock' }),
+  });
+  assert.equal(spoofLockRes.status, 200);
+  const spoofLock = await spoofLockRes.json();
+  assert.equal(spoofLock.takeoverActive, true);
+  assert.equal(spoofLock.controlledBy, 'human', 'Caller-supplied holder must be stripped');
+
+  // Agent cannot downgrade controlledBy or release active human lock via /v1/takeover
+  const downgradeRes = await fetch(`${lease.endpoint}/v1/takeover`, {
+    method: 'POST',
+    headers: agentHeaders,
+    body: JSON.stringify({ targetId: 'uu:24780134', active: true, holder: 'agent_bypass', reason: 'Overwrite attempt' }),
+  });
+  assert.equal(downgradeRes.status, 200);
+  const downgradeBody = await downgradeRes.json();
+  assert.equal(downgradeBody.controlledBy, 'human');
+  assert.equal(uuService.getTakeoverEntry('uu:24780134').reason, 'Agent lock', 'Agent must not overwrite active human lock reason');
+
+  const releaseDeniedRes = await fetch(`${lease.endpoint}/v1/takeover`, {
+    method: 'POST',
+    headers: agentHeaders,
+    body: JSON.stringify({ targetId: 'uu:24780134', active: false, holder: 'agent' }),
+  });
+  assert.equal(releaseDeniedRes.status, 409);
+  assert.equal((await releaseDeniedRes.json()).code, 'human_takeover_active');
+
+  // 2. Direct previewService.performAction without trusted options:{fromHumanPanel:true} is NEVER human-privileged (even if payload sets fromHumanPanel:true)
+  const unprivRelease = await previewService.performAction({ action: 'takeover', sessionId: 'uu:24780134', active: false });
+  assert.equal(unprivRelease.ok, false);
+  assert.equal(unprivRelease.code, 'human_takeover_active');
+
+  const payloadSpoofRelease = await previewService.performAction({
+    action: 'takeover',
+    sessionId: 'uu:24780134',
+    active: false,
+    fromHumanPanel: true,
+  });
+  assert.equal(payloadSpoofRelease.ok, false);
+  assert.equal(payloadSpoofRelease.code, 'human_takeover_active', 'Payload fromHumanPanel:true without trusted options must NOT escalate privilege');
+
+  const unprivClip = await previewService.performAction({ action: 'clipboardGet', sessionId: 'uu:24780134' });
+  assert.equal(unprivClip.ok, false);
+  assert.equal(unprivClip.code, 'human_takeover_active');
+
+  const unprivInput = await previewService.performAction({
+    action: 'input',
+    sessionId: 'uu:24780134',
+    subAction: 'click',
+    x: 200,
+    y: 200,
+  });
+  assert.equal(unprivInput.ok, false);
+  assert.equal(unprivInput.code, 'human_takeover_active');
+  assert.equal(uuService.getLastHumanSummary('uu:24780134').length, 0, 'Rejected input must never be recorded in human summary');
+
+  // Verify missing/zero executed never populates humanSummaryBySession
+  const zeroExecPreview = createUuPreviewService({
+    uuService: {
+      getTakeoverEntry: () => ({ active: true, controlledBy: 'human' }),
+      setTakeover: async () => ({ ok: true }),
+      controlSession: async () => ({ ok: true, sessionId: 'uu:24780134' }), // missing executed
+      recordHumanPanelAction: () => { throw new Error('Must NOT record human summary when executed is missing/0'); },
+    },
+  });
+  await zeroExecPreview.handlePanelRequest('action', { action: 'input', sessionId: 'uu:24780134', subAction: 'click', x: 10, y: 10 });
+  await zeroExecPreview.dispose();
+
+  // 3. Slots /preview/action propagates structured HTTP status codes
+  const slotDenied = await slots['E12:server-gui-slots'](
+    {
+      kind: 'http-route',
+      method: 'POST',
+      subpath: '/preview/action',
+      body: { action: 'input', sessionId: 'uu:24780134', subAction: 'click', x: 100, y: 100, fromHumanPanel: false },
+    },
+    {},
+  );
+  assert.equal(slotDenied.status, 409);
+  assert.equal(slotDenied.data.ok, false);
+  assert.equal(slotDenied.data.code, 'human_takeover_active');
+  assert.equal('status' in slotDenied.data, false);
+
+  // 4. Register VNC & PVE targets, lock Human Takeover, verify agent disconnect is refused 409 and lock survives
+  const vncConn = await uuService.launchAction({ action: 'connect', vncHost: '10.9.0.1', vncPort: 5901 });
+  const pveConn = await uuService.launchAction({ action: 'connect', pveHost: 'pve-lock', vmid: 201 });
+  await uuService.setTakeover({ sessionId: vncConn.sessionId, active: true, reason: 'Human editing VNC', source: 'panel' });
+  await uuService.setTakeover({ sessionId: pveConn.sessionId, active: true, reason: 'Human editing PVE', source: 'panel' });
+
+  const vncDiscAgent = await uuService.launchAction({ action: 'disconnect', deviceId: vncConn.sessionId });
+  assert.equal(vncDiscAgent.ok, false);
+  assert.equal(vncDiscAgent.status, 409);
+  assert.equal(vncDiscAgent.code, 'human_takeover_active');
+  assert.equal(uuService.getTakeoverEntry(vncConn.sessionId).active, true, 'Refused VNC disconnect must NOT wipe takeover lock');
+  assert.equal(rfbDisconnects, 0);
+
+  const pveDiscAgent = await uuService.launchAction({ action: 'disconnect_device', deviceId: pveConn.sessionId });
+  assert.equal(pveDiscAgent.ok, false);
+  assert.equal(pveDiscAgent.status, 409);
+  assert.equal(pveDiscAgent.code, 'human_takeover_active');
+  assert.equal(uuService.getTakeoverEntry(pveConn.sessionId).active, true, 'Refused PVE disconnect must NOT wipe takeover lock');
+  assert.equal(pveDisconnects, 0);
+
+  // 5. Failed human panel input (unicode_input_unsupported) must NOT record human summary
+  const failedHumanType = await previewService.handlePanelRequest('action', {
+    action: 'input',
+    sessionId: vncConn.sessionId,
+    subAction: 'paste',
+    text: '中文失败不该入账',
+    fromHumanPanel: true,
+  });
+  assert.equal(failedHumanType.ok, false);
+  assert.equal(failedHumanType.code, 'unicode_input_unsupported');
+  assert.equal(uuService.getLastHumanSummary(vncConn.sessionId).length, 0, 'Failed panel action must NOT populate humanSummaryBySession');
+
+  const slotUnicode = await slots['E12:server-gui-slots'](
+    {
+      kind: 'http-route',
+      method: 'POST',
+      subpath: '/preview/action',
+      body: { action: 'input', sessionId: vncConn.sessionId, subAction: 'paste', text: '中文' },
+    },
+    {},
+  );
+  assert.equal(slotUnicode.status, 422);
+  assert.equal(slotUnicode.data.code, 'unicode_input_unsupported');
+
+  // 6. Panel-authorized disconnectTarget succeeds even while takeover is active
+  const vncDiscPanel = await previewService.handlePanelRequest('action', { action: 'disconnectTarget', sessionId: vncConn.sessionId });
+  assert.equal(vncDiscPanel.ok, true);
+  assert.equal(vncDiscPanel.removed, true);
+  const pveDiscPanel = await previewService.handlePanelRequest('action', { action: 'disconnectTarget', sessionId: pveConn.sessionId });
+  assert.equal(pveDiscPanel.ok, true);
+  assert.equal(pveDiscPanel.removed, true);
+  assert.equal(state.sentBatches.length, 0);
+});
+
+test('v0.4.3 F4/F3: Win32 focus failure aborts before SendInput and propagates window_focus_failed through driver, service, and bridge', async (t) => {
+  const { PassThrough } = await import('node:stream');
+  const { EventEmitter } = await import('node:events');
+
+  const psSource = await readFile(path.join(PLUGIN_ROOT, 'lib', 'win32-worker.ps1'), 'utf8');
+  assert.match(psSource, /\$focused\s*=\s*\[UuWin32Bridge\]::FocusWindowReliable\(\$hwndTop,\s*\$false\)/);
+  assert.match(psSource, /code\s*=\s*'window_focus_failed'/);
+  assert.match(psSource, /lost focus mid-batch/);
+  assert.match(psSource, /lost focus before clipboard paste/);
+  assert.match(psSource, /\$script:HeldVks\.Add\(0x56\)/);
+
+  // Mock Win32 PowerShell worker returning window_focus_failed on send_batch
+  const receivedOps = [];
+  const winDriver = createWin32SystemDriver({
+    hostPlatform: 'win32',
+    workerIdleMs: 0,
+    spawnProcess: () => {
+      const proc = new EventEmitter();
+      proc.pid = 42424;
+      proc.stdin = new PassThrough();
+      proc.stdout = new PassThrough();
+      proc.stderr = new PassThrough();
+      proc.kill = () => proc.emit('exit', 0, null);
+      let buf = '';
+      proc.stdin.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        let idx;
+        while ((idx = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (!line) continue;
+          const cmd = JSON.parse(line);
+          receivedOps.push(cmd);
+          if (cmd.op === 'send_batch') {
+            proc.stdout.write(JSON.stringify({
+              id: cmd.id,
+              ok: false,
+              code: 'window_focus_failed',
+              error: `Failed to focus target window hwnd=${cmd.hwndTop} before input injection (foreground hwnd=99999).`,
+              result: { ok: false, code: 'window_focus_failed', targetHwnd: cmd.hwndTop, foregroundHwnd: 99999 },
+            }) + '\n');
+          } else {
+            proc.stdout.write(JSON.stringify({ id: cmd.id, ok: true, result: { ok: true } }) + '\n');
+          }
+        }
+      });
+      return proc;
+    },
+  });
+  t.after(() => winDriver.dispose());
+
+  await assert.rejects(
+    () => winDriver.sendInputBatch({ hwnd: 24780134, steps: [{ op: 'vk_down', vk: 0x57 }, { op: 'vk_up', vk: 0x57 }] }),
+    (err) => err.code === 'window_focus_failed' && err.foregroundHwnd === 99999,
+  );
+  assert.equal(receivedOps.length, 1);
+
+  // End-to-end through uuService and CUA Provider Bridge
+  const dir = await makeTempDir(t, 'audit-focus-');
+  const busDir = path.join(dir, 'bus');
+  const { driver: baseDriver } = createMockDriverFixture();
+  const focusFailDriver = {
+    ...baseDriver,
+    async performWindowAction({ mode }) {
+      if (mode === 'focus') return { focused: false };
+      return baseDriver.performWindowAction({ hwnd: 24780134, mode });
+    },
+    async sendInputBatch(batch) {
+      return winDriver.sendInputBatch(batch);
+    },
+  };
+  const uuService = createUuRemoteService({ systemDriver: focusFailDriver, stateDir: dir });
+  const bridge = createCuaProviderBridge({ uuService, env: { KIKI_CUA_BUS_DIR: busDir }, heartbeatMs: 0 });
+  t.after(async () => {
+    await bridge.stop();
+    await uuService.dispose();
+  });
+
+  // Explicit action='focus' returning focused:false must fail closed with 409 window_focus_failed
+  const explicitFocusFail = await uuService.controlSession({
+    sessionId: 'uu:24780134',
+    action: 'focus',
+    observeAfter: false,
+  });
+  assert.equal(explicitFocusFail.ok, false);
+  assert.equal(explicitFocusFail.status, 409);
+  assert.equal(explicitFocusFail.code, 'window_focus_failed');
+
+  const ctrlRes = await uuService.controlSession({
+    sessionId: 'uu:24780134',
+    action: 'click',
+    x: 500,
+    y: 500,
+    observeAfter: false,
+  });
+  assert.equal(ctrlRes.ok, false);
+  assert.equal(ctrlRes.status, 409);
+  assert.equal(ctrlRes.code, 'window_focus_failed');
+  assert.equal(ctrlRes.executed, 0);
+  assert.equal(ctrlRes.foregroundHwnd, 99999);
+
+  const leaseInfo = await bridge.start({});
+  const lease = JSON.parse(await readFile(leaseInfo.leasePath, 'utf8'));
+  const actResp = await fetch(`${lease.endpoint}/v1/act`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${lease.authToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetId: 'uu:24780134', actions: [{ kind: 'click', x: 500, y: 500 }] }),
+  });
+  assert.equal(actResp.status, 409);
+  const actBody = await actResp.json();
+  assert.equal(actBody.ok, false);
+  assert.equal(actBody.code, 'window_focus_failed');
+});
+
+test('v0.4.3 F3: takeover aborts Win32 clipboard & cold QGA probe without cache poisoning, releases non-modifier hold_key, and blocks RFB->QMP mid-batch replay', async (t) => {
+  const { PassThrough } = await import('node:stream');
+  const { EventEmitter } = await import('node:events');
+
+  // Part A: Initial takeover refusal has executed:0 + Win32 clipboard_get/set honor AbortSignal and post-RPC takeover check
+  const dirA = await makeTempDir(t, 'audit-f3-a-');
+  const { driver: baseDriver } = createMockDriverFixture();
+  let clipSignalReceived = null;
+  let releaseClipGet;
+  const clipDriver = {
+    ...baseDriver,
+    async getClipboardText(opts = {}) {
+      clipSignalReceived = opts.signal || null;
+      return new Promise((resolve) => {
+        releaseClipGet = () => resolve('stale-secret-after-takeover');
+      });
+    },
+    async setClipboardText(_text, opts = {}) {
+      clipSignalReceived = opts.signal || null;
+      return { ok: true };
+    },
+    async releaseAllInputs() { return { ok: true }; },
+  };
+  const serviceA = createUuRemoteService({ systemDriver: clipDriver, stateDir: dirA });
+  t.after(() => serviceA.dispose());
+
+  // Start clipboard_get, then engage takeover BEFORE it resolves (even if mock ignores signal!)
+  const clipPromise = serviceA.controlSession({ sessionId: 'uu:24780134', action: 'clipboard_get' });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(clipSignalReceived, 'clipboard_get must receive batch AbortSignal');
+  await serviceA.setTakeover({ sessionId: 'uu:24780134', active: true, reason: 'Human grabbed', source: 'panel' });
+  assert.equal(clipSignalReceived.aborted, true, 'clipboard_get AbortSignal must abort on takeover');
+  releaseClipGet?.();
+  const clipOutcome = await clipPromise;
+  assert.equal(clipOutcome.ok, false);
+  assert.equal(clipOutcome.status, 409);
+  assert.equal(clipOutcome.code, 'human_takeover_active');
+  assert.equal(clipOutcome.executed, 0);
+
+  // Initial takeover refusal explicitly includes executed: 0
+  const initBlocked = await serviceA.controlSession({ sessionId: 'uu:24780134', action: 'click', x: 100, y: 100 });
+  assert.equal(initBlocked.ok, false);
+  assert.equal(initBlocked.status, 409);
+  assert.equal(initBlocked.code, 'human_takeover_active');
+  assert.equal(initBlocked.executed, 0);
+  assert.deepEqual(initBlocked.results, []);
+
+  // Part B: Non-modifier hold_key (VK 0x57 'W') tracked across worker kill and released via release_all extraVks
+  const dirB = await makeTempDir(t, 'audit-f3-b-');
+  const workerCalls = [];
+  let spawnNum = 0;
+  const holdDriver = createWin32SystemDriver({
+    hostPlatform: 'win32',
+    workerIdleMs: 0,
+    spawnProcess: () => {
+      spawnNum += 1;
+      const mySpawn = spawnNum;
+      const proc = new EventEmitter();
+      proc.pid = 50000 + mySpawn;
+      proc.stdin = new PassThrough();
+      proc.stdout = new PassThrough();
+      proc.stderr = new PassThrough();
+      proc.kill = () => proc.emit('exit', 1, 'SIGKILL');
+      let buf = '';
+      proc.stdin.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        let idx;
+        while ((idx = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (!line) continue;
+          const cmd = JSON.parse(line);
+          workerCalls.push({ spawn: mySpawn, cmd });
+          if (cmd.op === 'send_batch') {
+            // Intentionally stall mid-hold until killed by takeover abort
+            return;
+          }
+          if (cmd.op === 'release_all') {
+            proc.stdout.write(JSON.stringify({ id: cmd.id, ok: true, result: { ok: true, released: true, releasedVks: cmd.extraVks || [] } }) + '\n');
+          }
+        }
+      });
+      return proc;
+    },
+  });
+  const hybridDriverB = {
+    ...baseDriver,
+    sendInputBatch: (b) => holdDriver.sendInputBatch(b),
+    releaseAllInputs: (opts) => holdDriver.releaseAllInputs(opts),
+    dispose: () => holdDriver.dispose(),
+  };
+  const serviceB = createUuRemoteService({ systemDriver: hybridDriverB, stateDir: dirB });
+  t.after(() => serviceB.dispose());
+
+  const holdPromise = serviceB.controlSession({
+    sessionId: 'uu:24780134',
+    action: 'hold_key',
+    key: 'w',
+    durationMs: 5000,
+    observeAfter: false,
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  await serviceB.setTakeover({ sessionId: 'uu:24780134', active: true, reason: 'Stop hold', source: 'panel' });
+  const holdRes = await holdPromise;
+  assert.equal(holdRes.ok, false);
+  assert.equal(holdRes.code, 'human_takeover_active');
+  const releaseCall = workerCalls.find((c) => c.cmd.op === 'release_all');
+  assert.ok(releaseCall, 'release_all must be called after worker abort');
+  assert.ok(
+    Array.isArray(releaseCall.cmd.extraVks) && releaseCall.cmd.extraVks.includes(0x57),
+    `release_all extraVks must include held non-modifier VK 0x57 (W), got ${JSON.stringify(releaseCall.cmd.extraVks)}`,
+  );
+
+  // Also verify clipboard_paste tracks VK 0x56 (V) across worker abort on takeover
+  await serviceB.setTakeover({ sessionId: 'uu:24780134', active: false, source: 'panel' });
+  workerCalls.length = 0;
+  const pastePromise = serviceB.controlSession({
+    sessionId: 'uu:24780134',
+    action: 'type',
+    text: 'paste-abort-test',
+    mode: 'clipboard',
+    observeAfter: false,
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  await serviceB.setTakeover({ sessionId: 'uu:24780134', active: true, reason: 'Stop paste', source: 'panel' });
+  const pasteRes = await pastePromise;
+  assert.equal(pasteRes.ok, false);
+  assert.equal(pasteRes.code, 'human_takeover_active');
+  const pasteReleaseCall = workerCalls.find((c) => c.cmd.op === 'release_all');
+  assert.ok(
+    Array.isArray(pasteReleaseCall?.cmd?.extraVks) && pasteReleaseCall.cmd.extraVks.includes(0x56),
+    `release_all after clipboard_paste abort must include VK 0x56 (V), got ${JSON.stringify(pasteReleaseCall?.cmd?.extraVks)}`,
+  );
+
+  // Part C: Cold QGA probe abort must NOT poison cache and must return 409 human_takeover_active (never 500 or unicode_input_unsupported)
+  const dirC = await makeTempDir(t, 'audit-f3-c-');
+  let qgaProbeAttempt = 0;
+  const pveDriverC = createPveQmpDriver({
+    hostPlatform: 'linux',
+    workerIdleMs: 0,
+    spawnProcess: () => {
+      const proc = new EventEmitter();
+      proc.pid = 61000;
+      proc.killed = false;
+      proc.exitCode = null;
+      proc.stdin = new PassThrough();
+      proc.stdout = new PassThrough();
+      proc.stderr = new PassThrough();
+      proc.kill = () => {
+        proc.killed = true;
+        proc.exitCode = 1;
+        proc.emit('exit', 1, 'SIGTERM');
+      };
+      let firstLine = true;
+      let buf = '';
+      proc.stdin.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        let idx;
+        while ((idx = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (!line) continue;
+          if (firstLine) {
+            firstLine = false;
+            continue;
+          }
+          const req = JSON.parse(line);
+          if (req.op === 'status') {
+            proc.stdout.write(JSON.stringify({
+              id: req.id,
+              ok: true,
+              result: { vmid: req.vmid, vmStatus: 'running', running: true, vmName: 'vm-qga', width: 320, height: 240, vdagentConfigured: false, vdagentConnected: false },
+            }) + '\n');
+          } else if (req.op === 'qga_probe') {
+            qgaProbeAttempt += 1;
+            if (qgaProbeAttempt === 1) {
+              // Hang on 1st cold probe so Human Takeover aborts it
+              return;
+            }
+            proc.stdout.write(JSON.stringify({
+              id: req.id,
+              ok: true,
+              result: { available: true, socketExists: true, osType: 'linux', osVersion: '24.04', isLegacyNt5: false },
+            }) + '\n');
+          } else if (req.op === 'qga_clipboard_set') {
+            proc.stdout.write(JSON.stringify({ id: req.id, ok: true, result: { ok: true, mode: 'qga_posix' } }) + '\n');
+          }
+        }
+      });
+      return proc;
+    },
+  });
+  const mockRfbC = {
+    onResize() {},
+    subscribeUpdates() { return () => {}; },
+    async ensureConnected(t0) { return { targetId: t0.id, framebuffer: { width: 320, height: 240 }, client: { connected: true } }; },
+    async getSessionCapabilities() { return { connected: true, unicodeClipboard: true, width: 320, height: 240 }; },
+    async executeActions(_t0, actions) { return { ok: true, executed: actions.length, results: actions.map((a) => ({ kind: a.kind })) }; },
+    async releaseAllInputs() { return { ok: true }; },
+    async disconnectTarget() {},
+    async dispose() {},
+  };
+  const serviceC = createUuRemoteService({ systemDriver: baseDriver, pveDriver: pveDriverC, rfbDriver: mockRfbC, stateDir: dirC });
+  t.after(() => serviceC.dispose());
+
+  await serviceC.launchAction({ action: 'connect', pveHost: 'pve-qga', vmid: 301 });
+  const coldTypePromise = serviceC.controlSession({
+    sessionId: 'pve:pve-qga:301',
+    action: 'type',
+    text: '中文冷探测中断',
+    observeAfter: false,
+  });
+  await new Promise((r) => setTimeout(r, 40));
+  await serviceC.setTakeover({ sessionId: 'pve:pve-qga:301', active: true, reason: 'Human interrupted QGA probe', source: 'panel' });
+  const coldAborted = await coldTypePromise;
+  assert.equal(coldAborted.ok, false);
+  assert.equal(coldAborted.status, 409);
+  assert.equal(coldAborted.code, 'human_takeover_active', 'Aborted cold QGA probe must return 409 human_takeover_active, not unicode_input_unsupported');
+
+  // Release takeover and verify QGA cache was NOT poisoned!
+  await serviceC.setTakeover({ sessionId: 'pve:pve-qga:301', active: false, source: 'panel' });
+  const retryType = await serviceC.controlSession({
+    sessionId: 'pve:pve-qga:301',
+    action: 'type',
+    text: '中文恢复成功',
+    observeAfter: false,
+  });
+  assert.equal(retryType.ok, true, 'QGA probe must succeed after prior abort (no negative cache poisoning)');
+  assert.equal(retryType.results[0].mode, 'qga_clipboard_paste');
+  assert.equal(qgaProbeAttempt, 2);
+
+  // Part D: Cross-transport fallback replay guard: RFB action #2 failure must NOT replay batch on QMP!
+  const dirD = await makeTempDir(t, 'audit-f3-d-');
+  let qmpStepsSent = 0;
+  let rfbExecCall = 0;
+  const mockPveD = {
+    async probeStatus(target) {
+      return { vmid: target.vmid, vmStatus: 'running', running: true, vmName: 'vm-replay', width: 320, height: 240, vdagentConfigured: false, vdagentConnected: false };
+    },
+    async sendQmpSteps(_target, steps) {
+      qmpStepsSent += steps.length;
+      return { executed: steps.length };
+    },
+    async releaseAllInputs() { return { ok: true }; },
+    async disconnectHost() {},
+    async dispose() {},
+  };
+  const mockRfbD = {
+    onResize() {},
+    subscribeUpdates() { return () => {}; },
+    async ensureConnected(t0) { return { targetId: t0.id, framebuffer: { width: 320, height: 240 }, client: { connected: true } }; },
+    async getSessionCapabilities() { return { connected: true, unicodeClipboard: false, width: 320, height: 240 }; },
+    async executeActions(_t0, actions) {
+      rfbExecCall += 1;
+      if (rfbExecCall === 1) {
+        return { ok: true, executed: 1, results: [{ kind: actions[0].kind, point: { x: 10, y: 10, normX: 100, normY: 100 } }] };
+      }
+      // Action #2 fails before sending on RFB
+      throw Object.assign(new Error('RFB socket dropped before action #2'), { failedBeforeSending: true });
+    },
+    async releaseAllInputs() { return { ok: true }; },
+    async disconnectTarget() {},
+    async dispose() {},
+  };
+  const serviceD = createUuRemoteService({ systemDriver: baseDriver, pveDriver: mockPveD, rfbDriver: mockRfbD, stateDir: dirD });
+  t.after(() => serviceD.dispose());
+
+  await serviceD.launchAction({ action: 'connect', pveHost: 'pve-replay', vmid: 401 });
+  const partialFail = await serviceD.controlSession({
+    sessionId: 'pve:pve-replay:401',
+    actions: [
+      { kind: 'click', x: 100, y: 100 },
+      { kind: 'click', x: 200, y: 200 },
+    ],
+    observeAfter: false,
+  });
+  assert.equal(partialFail.ok, false);
+  assert.equal(partialFail.code, 'non_idempotent_transport_failure');
+  assert.equal(partialFail.replaySuppressed, true);
+  assert.equal(partialFail.executed, 1, 'Must report exact 1 committed action');
+  assert.equal(partialFail.results.length, 1);
+  assert.equal(qmpStepsSent, 0, 'Must NEVER fall back and replay committed batch on QMP');
+
+  // QGA-assisted paste failure after committed Action #1 must ALSO NEVER replay batch on QMP!
+  const dirQgaReplay = await makeTempDir(t, 'audit-f3-qga-replay-');
+  let qgaReplayQmpSteps = 0;
+  let qgaReplayRfbCalls = 0;
+  let qgaReplayClipSet = 0;
+  const mockPveQgaReplay = {
+    async probeStatus(target) {
+      return { vmid: target.vmid, vmStatus: 'running', running: true, vmName: 'vm-qga-replay', width: 320, height: 240, vdagentConfigured: false, vdagentConnected: false };
+    },
+    async probeQga() { return { available: true, osType: 'linux' }; },
+    async qgaClipboardSet(_t, text) { qgaReplayClipSet += 1; return { ok: true, length: text.length }; },
+    async sendQmpSteps(_target, steps) { qgaReplayQmpSteps += steps.length; return { executed: steps.length }; },
+    async releaseAllInputs() { return { ok: true }; },
+    async disconnectHost() {},
+    async dispose() {},
+  };
+  const mockRfbQgaReplay = {
+    onResize() {},
+    subscribeUpdates() { return () => {}; },
+    async ensureConnected(t0) { return { targetId: t0.id, framebuffer: { width: 320, height: 240 }, client: { connected: true } }; },
+    async getSessionCapabilities() { return { connected: true, unicodeClipboard: true, width: 320, height: 240 }; },
+    async executeActions(_t0, actions) {
+      qgaReplayRfbCalls += 1;
+      if (qgaReplayRfbCalls === 1) {
+        return { ok: true, executed: 1, results: [{ kind: actions[0].kind }] };
+      }
+      // Paste chord Ctrl+V from tryPveQgaClipboardOrType fails before sending!
+      throw Object.assign(new Error('RFB dropped before QGA Ctrl+V paste'), { failedBeforeSending: true });
+    },
+    async releaseAllInputs() { return { ok: true }; },
+    async disconnectTarget() {},
+    async dispose() {},
+  };
+  const serviceQgaReplay = createUuRemoteService({
+    systemDriver: baseDriver,
+    pveDriver: mockPveQgaReplay,
+    rfbDriver: mockRfbQgaReplay,
+    stateDir: dirQgaReplay,
+  });
+  t.after(() => serviceQgaReplay.dispose());
+  await serviceQgaReplay.launchAction({ action: 'connect', pveHost: 'pve-qga-replay', vmid: 403 });
+  const qgaPasteFail = await serviceQgaReplay.controlSession({
+    sessionId: 'pve:pve-qga-replay:403',
+    actions: [
+      { kind: 'click', x: 100, y: 100 },
+      { kind: 'type', text: '中文粘贴断连不重放' },
+    ],
+    observeAfter: false,
+  });
+  assert.equal(qgaPasteFail.ok, false);
+  assert.equal(qgaPasteFail.code, 'non_idempotent_transport_failure');
+  assert.equal(qgaPasteFail.replaySuppressed, true);
+  assert.equal(qgaPasteFail.executed, 1, 'Must preserve exact 1 committed action');
+  assert.equal(qgaReplayClipSet, 1);
+  assert.equal(qgaReplayQmpSteps, 0, 'QGA-assisted paste failure must NEVER replay committed batch on QMP');
+
+  // Contrast: if action #1 itself fails before sending (executed === 0), fallback to QMP IS allowed
+  const firstFailRfb = {
+    ...mockRfbD,
+    async executeActions() {
+      throw Object.assign(new Error('RFB connect failed before first action'), { failedBeforeSending: true });
+    },
+  };
+  const dirE = await makeTempDir(t, 'audit-f3-e-');
+  const serviceE = createUuRemoteService({ systemDriver: baseDriver, pveDriver: mockPveD, rfbDriver: firstFailRfb, stateDir: dirE });
+  t.after(() => serviceE.dispose());
+  await serviceE.launchAction({ action: 'connect', pveHost: 'pve-replay', vmid: 402 });
+  const fallbackOk = await serviceE.controlSession({
+    sessionId: 'pve:pve-replay:402',
+    actions: [{ kind: 'click', x: 100, y: 100 }],
+    observeAfter: false,
+  });
+  assert.equal(fallbackOk.ok, true);
+  assert.equal(fallbackOk.transport, 'pve-qmp');
+  assert.ok(qmpStepsSent > 0, 'Zero-executed pre-send failure must fall back cleanly to QMP');
+});
+
+test('v0.4.3 F4: PVE vdagent freshness bypasses 5s status cache and Linux QGA clipboard read propagates tool failure vs empty', async (t) => {
+  const { PassThrough } = await import('node:stream');
+  const { EventEmitter } = await import('node:events');
+
+  // Part A: Stale 5s status cache says vdagentConnected=true, but live QMP now has vdagentConnected=false
+  const dir = await makeTempDir(t, 'audit-f4-');
+  const { driver: baseDriver } = createMockDriverFixture();
+  let fakeNow = 1_770_000_000_000;
+  let liveVdagentConnected = true;
+  let statusCalls = 0;
+  let rfbClipCalls = 0;
+  let qgaSetCalls = 0;
+
+  const pveDriver = createPveQmpDriver({
+    hostPlatform: 'linux',
+    workerIdleMs: 0,
+    statusCacheTtlMs: 5_000,
+    nowFn: () => fakeNow,
+    spawnProcess: () => {
+      const proc = new EventEmitter();
+      proc.pid = 62000;
+      proc.killed = false;
+      proc.exitCode = null;
+      proc.stdin = new PassThrough();
+      proc.stdout = new PassThrough();
+      proc.stderr = new PassThrough();
+      proc.kill = () => { proc.killed = true; proc.exitCode = 0; proc.emit('exit', 0, null); };
+      let first = true;
+      let buf = '';
+      proc.stdin.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        let idx;
+        while ((idx = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (!line) continue;
+          if (first) { first = false; continue; }
+          const req = JSON.parse(line);
+          if (req.op === 'status') {
+            statusCalls += 1;
+            proc.stdout.write(JSON.stringify({
+              id: req.id,
+              ok: true,
+              result: {
+                vmid: req.vmid,
+                vmStatus: 'running',
+                running: true,
+                vmName: 'vm-vd',
+                width: 320,
+                height: 240,
+                vdagentConfigured: true,
+                vdagentConnected: liveVdagentConnected,
+              },
+            }) + '\n');
+          } else if (req.op === 'qga_probe') {
+            proc.stdout.write(JSON.stringify({
+              id: req.id,
+              ok: true,
+              result: { available: true, socketExists: true, osType: 'linux', osVersion: '24.04', isLegacyNt5: false },
+            }) + '\n');
+          } else if (req.op === 'qga_clipboard_set') {
+            qgaSetCalls += 1;
+            proc.stdout.write(JSON.stringify({ id: req.id, ok: true, result: { ok: true, mode: 'qga_posix' } }) + '\n');
+          }
+        }
+      });
+      return proc;
+    },
+  });
+  const mockRfb = {
+    onResize() {},
+    subscribeUpdates() { return () => {}; },
+    async ensureConnected(t0) { return { targetId: t0.id, framebuffer: { width: 320, height: 240 }, client: { connected: true } }; },
+    async getSessionCapabilities() { return { connected: true, unicodeClipboard: true, extendedClipboard: true, width: 320, height: 240 }; },
+    async executeActions(_t0, actions) {
+      if (actions.some((a) => a.kind === 'clipboard_set')) rfbClipCalls += 1;
+      return { ok: true, executed: actions.length, results: actions.map((a) => ({ kind: a.kind })) };
+    },
+    async disconnectTarget() {},
+    async dispose() {},
+  };
+  const service = createUuRemoteService({ systemDriver: baseDriver, pveDriver, rfbDriver: mockRfb, stateDir: dir, nowFn: () => fakeNow });
+  t.after(() => service.dispose());
+
+  // Connect populates 5s status cache with vdagentConnected=true
+  await service.launchAction({ action: 'connect', pveHost: 'pve-vd', vmid: 501 });
+  assert.equal(statusCalls, 1);
+
+  // 1s later (still inside 5s TTL!), guest spice-vdagent disconnects
+  fakeNow += 1_000;
+  liveVdagentConnected = false;
+
+  const clipRes = await service.controlSession({
+    sessionId: 'pve:pve-vd:501',
+    action: 'clipboard_set',
+    text: '中文不应丢进黑洞',
+    observeAfter: false,
+  });
+  assert.equal(clipRes.ok, true);
+  assert.equal(clipRes.results[0].mode, 'qga_guest_exec', 'Fresh vdagent probe must detect disconnect and route to QGA');
+  assert.equal(rfbClipCalls, 0, 'Must NEVER send clipboard_set to QEMU VNC after vdagent disconnected');
+  assert.equal(qgaSetCalls, 1);
+  assert.ok(statusCalls >= 2, 'Must have bypassed 5s status cache with forceRefresh');
+
+  // Part B: Linux QGA clipboard read shell command must NOT mask tool failures with `| base64`
+  assert.doesNotMatch(REMOTE_PYTHON_BRIDGE, /xsel --clipboard --output\)\s*\|\s*base64/);
+  assert.match(REMOTE_PYTHON_BRIDGE, /No Linux clipboard tool succeeded/);
+
+  // Execute handle_qga_clipboard_get runtime behavior in Python (tool failure vs genuine empty vs non-empty)
+  // AND execute the exact POSIX sh -c snippet if sh is available
+  const pyCheck = spawnSync(
+    'python',
+    [
+      '-c',
+      `import json, subprocess, sys, shutil, tempfile, os
+src = sys.stdin.read()
+ns = {}
+exec(src.split('for raw_line in sys.stdin:')[0], ns)
+real_run = subprocess.run
+
+# 1. Tool/display failure (guest exitcode=1) MUST raise RuntimeError, NOT return empty
+def fake_fail(cmd, **kw):
+    return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"exitcode": 1, "err-data": "No Linux clipboard tool succeeded"}), stderr="")
+ns['subprocess'].run = fake_fail
+try:
+    ns['handle_qga_clipboard_get']({"vmid": 501, "osType": "linux"})
+    raise AssertionError("Expected RuntimeError on exitcode=1")
+except RuntimeError as e:
+    assert "No Linux clipboard tool succeeded" in str(e), str(e)
+
+# 2. Genuine empty clipboard (guest exitcode=0, out-data="") returns empty textB64
+def fake_empty(cmd, **kw):
+    return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"exitcode": 0, "out-data": ""}), stderr="")
+ns['subprocess'].run = fake_empty
+empty_res = ns['handle_qga_clipboard_get']({"vmid": 501, "osType": "linux"})
+assert empty_res["textB64"] == "", empty_res
+
+# 3. Real POSIX sh execution check if sh, base64, and mktemp are installed
+captured_cmd = []
+def capture_cmd(cmd, **kw):
+    captured_cmd.extend(cmd)
+    return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"exitcode": 0, "out-data": ""}), stderr="")
+ns['subprocess'].run = capture_cmd
+ns['handle_qga_clipboard_get']({"vmid": 501, "osType": "linux"})
+ns['subprocess'].run = real_run
+sh_script = captured_cmd[captured_cmd.index('-c') + 1]
+if shutil.which('sh') and shutil.which('base64') and shutil.which('mktemp'):
+    with tempfile.TemporaryDirectory() as td:
+        lf = chr(10)
+        # Case A: all tools exit 1 (no display / missing tools) -> sh MUST exit non-zero
+        for tool in ('wl-paste', 'xclip', 'xsel'):
+            p = os.path.join(td, tool)
+            with open(p, 'w', newline=lf) as f: f.write('#!/bin/sh' + lf + 'exit 1' + lf)
+            os.chmod(p, 0o755)
+        env = dict(os.environ, PATH=td + os.pathsep + os.environ.get('PATH', ''))
+        r_fail = real_run(['sh', '-c', sh_script], capture_output=True, text=True, env=env)
+        assert r_fail.returncode != 0, f"Expected non-zero on all-tool failure, got {r_fail.returncode}"
+        # Case B: xsel succeeds with empty stdout -> sh exits 0 with empty stdout
+        with open(os.path.join(td, 'xsel'), 'w', newline=lf) as f: f.write('#!/bin/sh' + lf + 'exit 0' + lf)
+        r_empty = real_run(['sh', '-c', sh_script], capture_output=True, text=True, env=env)
+        assert r_empty.returncode == 0 and r_empty.stdout.strip() == '', (r_empty.returncode, r_empty.stdout)
+        # Case C: xsel outputs UTF-8 text -> sh exits 0 with exact base64
+        with open(os.path.join(td, 'xsel'), 'w', newline=lf) as f: f.write('#!/bin/sh' + lf + 'printf "hello-clip"' + lf)
+        r_val = real_run(['sh', '-c', sh_script], capture_output=True, text=True, env=env)
+        assert r_val.returncode == 0 and r_val.stdout.strip() == 'aGVsbG8tY2xpcA==', (r_val.returncode, r_val.stdout)
+print('OK')`,
+    ],
+    { input: REMOTE_PYTHON_BRIDGE, encoding: 'utf8' },
+  );
+  if (!pyCheck.error) {
+    assert.equal(pyCheck.status, 0, pyCheck.stderr || pyCheck.stdout);
+  }
+});
+
+test('v0.4.3 F6: screenshotId uses matched entry geometry despite newer lastObservation and dedupe key includes cropBounds & overlay', async (t) => {
+  const dir = await makeTempDir(t, 'audit-f6-');
+  // Build 640x400 stage with 20px top/bottom bars -> 640x360 uniform-fill content so different crops have identical pixels!
+  const uniformStagePng = buildSyntheticStagePng({
+    width: 640,
+    height: 400,
+    topBar: 20,
+    bottomBar: 20,
+    fill: [88, 120, 164],
+  });
+  const { driver: baseDriver, state } = createMockDriverFixture();
+  const customDriver = {
+    ...baseDriver,
+    async captureSessionStage({ hwnd }) {
+      const hit = state.sessions.find((s) => s.hwnd === hwnd);
+      return {
+        pngBuffer: uniformStagePng,
+        stageBounds: hit ? { ...hit.canvasBounds } : { x: 3826, y: -633, width: 640, height: 400 },
+        outerBounds: hit ? { ...hit.outerBounds } : { x: 3826, y: -723, width: 667, height: 518 },
+        cursor: { ...state.cursor },
+      };
+    },
+  };
+  const service = createUuRemoteService({ systemDriver: customDriver, stateDir: dir });
+  t.after(() => service.dispose());
+
+  // 1. Capture zoomed shot S1 in top-left quadrant (0..500, 0..500 -> cropBounds 0,0,320,180)
+  const shot1 = await service.controlSession({
+    sessionId: 'uu:24780134',
+    action: 'screenshot',
+    zoom: { x: 0, y: 0, width: 500, height: 500 },
+    dedupeUnchanged: true,
+  });
+  assert.equal(shot1.ok, true);
+  assert.equal(shot1.deduped, undefined);
+  assert.deepEqual(shot1.cropBounds, { x: 0, y: 0, width: 320, height: 180 });
+
+  // 2. Capture zoomed shot S2 in bottom-right quadrant (500..1000, 500..1000 -> cropBounds 320,180,320,180)
+  // Pixels are IDENTICAL solid [88,120,164] so frameHash matches shot1, yet cropBounds differs!
+  const shot2 = await service.controlSession({
+    sessionId: 'uu:24780134',
+    action: 'screenshot',
+    zoom: { x: 500, y: 500, width: 500, height: 500 },
+    dedupeUnchanged: true,
+  });
+  assert.equal(shot2.ok, true);
+  assert.equal(shot2.frameHash, shot1.frameHash, 'Synthetic solid regions intentionally produce identical PNG frameHash');
+  assert.equal(shot2.deduped, undefined, 'Different cropBounds must NEVER collide as unchanged:true');
+  assert.ok(shot2.imageBase64, 'Fresh imageBase64 must be returned when cropBounds changed');
+
+  // 3. Same crop as shot2 with overlay="grid" must NOT dedupe against overlay="none"
+  const shot3 = await service.controlSession({
+    sessionId: 'uu:24780134',
+    action: 'screenshot',
+    zoom: { x: 500, y: 500, width: 500, height: 500 },
+    overlay: 'grid',
+    dedupeUnchanged: true,
+  });
+  assert.equal(shot3.ok, true);
+  assert.equal(shot3.deduped, undefined);
+  assert.ok(shot3.imageBase64);
+
+  // 4. Repeat exact same crop + overlay="grid" -> DOES dedupe
+  const shot4 = await service.controlSession({
+    sessionId: 'uu:24780134',
+    action: 'screenshot',
+    zoom: { x: 500, y: 500, width: 500, height: 500 },
+    overlay: 'grid',
+    dedupeUnchanged: true,
+  });
+  assert.equal(shot4.ok, true);
+  assert.equal(shot4.unchanged, true);
+  assert.equal(shot4.deduped, true);
+
+  // 5. Overwrite lastObservation with a full-screen shot (cropBounds: null)
+  const fullShot = await service.controlSession({
+    sessionId: 'uu:24780134',
+    action: 'screenshot',
+  });
+  assert.equal(fullShot.cropBounds, null);
+
+  // 6. Click using shot1's screenshotId + zoomRelative:true MUST use shot1.cropBounds (0,0,320,180), NOT fullShot!
+  const clickOnS1 = await service.controlSession({
+    sessionId: 'uu:24780134',
+    screenshotId: shot1.screenshotId,
+    action: 'click',
+    zoomRelative: true,
+    x: 500,
+    y: 500,
+    observeAfter: false,
+  });
+  assert.equal(clickOnS1.ok, true);
+  // Center of (0, 0, 320, 180) is ~(160, 90), NOT ~(320, 180)
+  assert.ok(Math.abs(clickOnS1.lastPoint.x - 160) <= 1, `Expected x near 160 from shot1 cropBounds, got ${clickOnS1.lastPoint.x}`);
+  assert.ok(Math.abs(clickOnS1.lastPoint.y - 90) <= 1, `Expected y near 90 from shot1 cropBounds, got ${clickOnS1.lastPoint.y}`);
+
+  // 7. Click using shot2's screenshotId + coordinateMode='image_pixels' MUST map into shot2.cropBounds (320,180,320,180)
+  const clickOnS2 = await service.controlSession({
+    sessionId: 'uu:24780134',
+    screenshotId: shot2.screenshotId,
+    action: 'click',
+    coordinateMode: 'image_pixels',
+    x: 0,
+    y: 0,
+    observeAfter: false,
+  });
+  assert.equal(clickOnS2.ok, true);
+  assert.equal(clickOnS2.lastPoint.x, 320, 'image_pixels (0,0) on shot2 must map to shot2.cropBounds.x=320');
+  assert.equal(clickOnS2.lastPoint.y, 180, 'image_pixels (0,0) on shot2 must map to shot2.cropBounds.y=180');
+
+  // 8. Same-size window move on desktop (x: 3826 -> 4126, size unchanged) MUST invalidate old screenshotId
+  //    even WITHOUT manual invalidateTopologyCache(), proving warm topology cache is bypassed for screenshotId checks.
+  state.sessions[0].canvasBounds = { x: 4126, y: -633, width: 640, height: 400 };
+  const movedMismatch = await service.controlSession({
+    sessionId: 'uu:24780134',
+    screenshotId: shot1.screenshotId,
+    action: 'click',
+    x: 500,
+    y: 500,
+    observeAfter: false,
+  });
+  assert.equal(movedMismatch.ok, false);
+  assert.equal(movedMismatch.status, 409);
+  assert.equal(movedMismatch.code, 'capture_geometry_mismatch', 'Same-size desktop origin move must fail closed');
+
+  // 9. Trimmed contentRect offset (y=20 inside 640x400 framebuffer) injects exact framebuffer y=20 on BOTH RFB and QMP!
+  const { EventEmitter } = await import('node:events');
+  const rfbPointerEvents = [];
+  const rfbTrimDriver = createRfbDriver({
+    heartbeatIntervalMs: 0,
+    initialFrameTimeoutMs: 50,
+    connectFn: async () => {
+      const client = new EventEmitter();
+      client.width = 640;
+      client.height = 400;
+      client.connected = true;
+      client.pixelFormat = RFB_PIXEL_FORMATS.bgrx;
+      client.colorMap = [];
+      client.supports = { qemuExtendedKeyEvent: true, unicodeClipboard: false, continuousUpdates: false };
+      client.requestUpdate = () => {};
+      client.destroy = () => { client.connected = false; };
+      client.pointerEvent = (x, y, mask) => { rfbPointerEvents.push({ x, y, mask }); };
+      client.keyEvent = () => {};
+      client.qemuKeyEvent = () => {};
+      setTimeout(() => client.emit('update', { rects: [] }), 5);
+      return client;
+    },
+  });
+  t.after(() => rfbTrimDriver.dispose());
+  await rfbTrimDriver.executeActions('vnc:10.0.0.9:5900', [{ kind: 'move', x: 0, y: 0 }], {
+    coordinateMode: 'normalized_1000',
+    lastObservation: {
+      stageBounds: { x: 0, y: 0, width: 640, height: 400 },
+      contentRect: { x: 10, y: 20, width: 620, height: 360 },
+      logicalSize: { width: 620, height: 360 },
+    },
+  });
+  assert.equal(rfbPointerEvents.length, 1);
+  assert.equal(rfbPointerEvents[0].x, 10, 'RFB pointer must add trimmed contentRect.x offset');
+  assert.equal(rfbPointerEvents[0].y, 20, 'RFB pointer must add trimmed contentRect.y offset');
+
+  const qmpMapped = mapPointToQmpAbs({
+    x: 0,
+    y: 0,
+    coordinateMode: 'normalized_1000',
+    screenSize: { width: 620, height: 360 },
+    lastObservation: {
+      stageBounds: { x: 0, y: 0, width: 640, height: 400 },
+      contentRect: { x: 10, y: 20, width: 620, height: 360 },
+      logicalSize: { width: 620, height: 360 },
+    },
+  });
+  assert.equal(qmpMapped.absX, Math.round((10 / 639) * 32767), 'QMP absX must map trimmed contentRect.x into full framebuffer');
+  assert.equal(qmpMapped.absY, Math.round((20 / 399) * 32767), 'QMP absY must map trimmed contentRect.y into full framebuffer');
+});
+
+test('v0.4.3 F5 + F7: sendBinary()===false backpressure preserves dirty-rect/PNG baseline, pause suppresses in-flight capture, and panel epoch/session guards async decode', async (t) => {
+  const vm = await import('node:vm');
+
+  // Part A: Dirty-rect stream where sendBinary() ALWAYS returns false (socket backpressure) stays in dirty-rect mode
+  const dirA = await makeTempDir(t, 'audit-f5-dirty-');
+  const { driver: baseDriver } = createMockDriverFixture();
+  let fakeNow = 1_775_000_000_000;
+  let dirtyListener = null;
+  let keyframeCalls = 0;
+  let observeCalls = 0;
+  const rgbaFull = Buffer.alloc(64 * 64 * 4, 0x55);
+  const rgbaPatch = Buffer.alloc(16 * 16 * 4, 0xaa);
+
+  const rfbMock = {
+    onResize() {},
+    setVncPassword() {},
+    clearVncPassword() {},
+    subscribeUpdates(_sid, fn) {
+      dirtyListener = fn;
+      return () => { if (dirtyListener === fn) dirtyListener = null; };
+    },
+    async ensureConnected(target) {
+      return { targetId: target.id, framebuffer: { width: 64, height: 64 }, client: { connected: true, name: 'BP-VNC' } };
+    },
+    async getSessionCapabilities() {
+      return { connected: true, unicodeClipboard: false, width: 64, height: 64, name: 'BP-VNC' };
+    },
+    async buildKeyframePacket() {
+      keyframeCalls += 1;
+      return {
+        packet: packDirtyRectFrame({
+          frameSeq: 0,
+          fbWidth: 64,
+          fbHeight: 64,
+          keyFrame: true,
+          rects: [{ x: 0, y: 0, width: 64, height: 64, rgba: rgbaFull }],
+        }),
+        width: 64,
+        height: 64,
+      };
+    },
+    buildCoalescedBoundsPacket(_t, bounds) {
+      return packDirtyRectFrame({
+        frameSeq: 0,
+        fbWidth: 64,
+        fbHeight: 64,
+        keyFrame: false,
+        rects: [{ x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height, rgba: rgbaPatch }],
+      });
+    },
+    async captureRgba() {
+      observeCalls += 1;
+      return { width: 64, height: 64, data: new Uint8Array(rgbaFull), image: { width: 64, height: 64, data: new Uint8Array(rgbaFull) }, frameSeq: 1, stageBounds: { x: 0, y: 0, width: 64, height: 64 } };
+    },
+    async disconnectTarget() {},
+    async dispose() {},
+  };
+
+  const uuServiceA = createUuRemoteService({ systemDriver: baseDriver, rfbDriver: rfbMock, stateDir: dirA, nowFn: () => fakeNow });
+  const previewA = createUuPreviewService({ uuService: uuServiceA, nowFn: () => fakeNow });
+  t.after(async () => {
+    await previewA.dispose();
+    await uuServiceA.dispose();
+  });
+
+  const conn = await previewA.performAction({ action: 'connectVnc', vncHost: '10.10.0.1', vncPort: 5901, label: 'BP-1' });
+  const conn2 = await previewA.performAction({ action: 'connectVnc', vncHost: '10.10.0.2', vncPort: 5902, label: 'BP-2' });
+
+  const sentPackets = [];
+  const sentTexts = [];
+  let onTextCb = null;
+  let closeCb = null;
+
+  const openInfo = await previewA.openPanelStream(
+    'screen',
+    { sessionId: conn.sessionId, fps: 20 },
+    {
+      bufferedAmount: () => 0,
+      sendBinary(buf) {
+        sentPackets.push(Buffer.from(buf));
+        return false; // Simulate normal Kiki Host socket backpressure (> 16 KiB)
+      },
+      sendText(txt) { sentTexts.push(JSON.parse(txt)); },
+      onText(fn) { onTextCb = fn; },
+      onClose(fn) { closeCb = fn; },
+    },
+    {},
+  );
+  assert.equal(openInfo.streamEpoch, 0);
+
+  const dl1 = Date.now() + 800;
+  while (sentPackets.length < 1 && Date.now() < dl1) {
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.equal(sentPackets.length, 1, 'Keyframe must be sent once despite sendBinary()===false');
+  assert.equal(sentPackets[0][0], DIRTY_FRAME_MAGIC, 'Must stay in 0x02 dirty-rect mode and NOT fall back to PNG');
+  assert.equal(observeCalls, 0, 'Must NOT fall through to observeSession PNG capture');
+  const kfUnpacked = unpackDirtyRectFrame(sentPackets[0]);
+  assert.equal(kfUnpacked.keyFrame, true);
+  assert.equal(kfUnpacked.streamEpoch, 0);
+
+  // Advance past backoff window and fire dirty rect update -> must emit incremental delta (keyFrame=false), NOT a second keyframe!
+  fakeNow += 200;
+  dirtyListener?.({
+    targetId: conn.sessionId,
+    frameSeq: 2,
+    width: 64,
+    height: 64,
+    rects: [{ x: 0, y: 0, width: 16, height: 16, rgba: rgbaPatch }],
+    dirtyBounds: { x: 0, y: 0, width: 16, height: 16 },
+  });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(sentPackets.length, 2, 'Incremental dirty-rect delta must emit');
+  const deltaUnpacked = unpackDirtyRectFrame(sentPackets[1]);
+  assert.equal(deltaUnpacked.keyFrame, false, 'sendBinary()===false must preserve dirty-rect baseline');
+  assert.equal(deltaUnpacked.frameSeq, kfUnpacked.frameSeq + 1);
+  assert.equal(keyframeCalls, 1);
+
+  // Switch session in-place with streamEpoch=1 -> emitted sessionSwitched + next keyframe carries epoch 1
+  onTextCb?.(JSON.stringify({ type: 'selectSession', sessionId: conn2.sessionId, streamEpoch: 1 }));
+  const dl2 = Date.now() + 800;
+  while (sentPackets.length < 3 && Date.now() < dl2) {
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.ok(sentTexts.some((m) => m.type === 'sessionSwitched' && m.sessionId === conn2.sessionId && m.streamEpoch === 1));
+  const kfB = unpackDirtyRectFrame(sentPackets[2]);
+  assert.equal(kfB.keyFrame, true);
+  assert.equal(kfB.streamEpoch, 1, 'Switched session frame must carry updated streamEpoch=1');
+
+  // Resize while paused must NOT emit a keyframe until stream is resumed!
+  onTextCb?.(JSON.stringify({ type: 'configure', paused: true }));
+  const packetsBeforePausedResize = sentPackets.length;
+  dirtyListener?.({ targetId: conn2.sessionId, resized: true, width: 128, height: 96 });
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(sentPackets.length, packetsBeforePausedResize, 'Resize while paused must NOT emit keyframe until resume');
+  onTextCb?.(JSON.stringify({ type: 'configure', paused: false }));
+  const dlResume = Date.now() + 800;
+  while (sentPackets.length <= packetsBeforePausedResize && Date.now() < dlResume) {
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.ok(sentPackets.length > packetsBeforePausedResize, 'Resuming stream must flush pending resize keyframe');
+  closeCb?.();
+
+  // Part B: PNG stream with sendBinary()===false advances lastSentFrameHash (no duplicate spam) AND pause mid-capture suppresses emission
+  const dirB = await makeTempDir(t, 'audit-f5-png-');
+  const pngPackets = [];
+  let pauseOnText = null;
+  let pauseClose = null;
+  let captureGateResolve = null;
+  let captureCount = 0;
+
+  const slowCaptureDriver = {
+    ...baseDriver,
+    async captureSessionStage(args) {
+      captureCount += 1;
+      if (captureCount === 2) {
+        await new Promise((resolve) => { captureGateResolve = resolve; });
+      }
+      return baseDriver.captureSessionStage(args);
+    },
+  };
+  const uuServiceB = createUuRemoteService({ systemDriver: slowCaptureDriver, stateDir: dirB, nowFn: () => fakeNow });
+  const previewB = createUuPreviewService({ uuService: uuServiceB, nowFn: () => fakeNow });
+  t.after(async () => {
+    await previewB.dispose();
+    await uuServiceB.dispose();
+  });
+
+  await previewB.openPanelStream(
+    'screen',
+    { sessionId: 'uu:24780134', fps: 20, protocol: 'uu-png-stream-v1' },
+    {
+      bufferedAmount: () => 0,
+      sendBinary(buf) {
+        pngPackets.push(Buffer.from(buf));
+        return false; // Backpressure on > 16 KiB PNG
+      },
+      sendText() {},
+      onText(fn) { pauseOnText = fn; },
+      onClose(fn) { pauseClose = fn; },
+    },
+    {},
+  );
+
+  // Wait for 1st PNG frame
+  const dlPng = Date.now() + 800;
+  while (pngPackets.length < 1 && Date.now() < dlPng) {
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.equal(pngPackets.length, 1);
+  assert.equal(pngPackets[0][3], 0, 'PNG header byte 3 carries streamEpoch=0');
+
+  // Wait for 2nd capture to enter flight, then pause stream before it resolves
+  const dlCap2 = Date.now() + 800;
+  while (!captureGateResolve && Date.now() < dlCap2) {
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.ok(captureGateResolve, 'Second capture should be in flight');
+  pauseOnText?.(JSON.stringify({ type: 'configure', paused: true }));
+  captureGateResolve();
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(pngPackets.length, 1, 'Paused stream must NOT emit a frame after async capture completes, and identical hash must not re-send');
+  pauseClose?.();
+
+  // Part C: Panel async decode (createImageBitmap) + epoch guard verified directly against panel.html code
+  const panelHtml = await readFile(path.join(PLUGIN_ROOT, 'panel.html'), 'utf8');
+  assert.match(panelHtml, /function captureFrameGuard\(/);
+  assert.match(panelHtml, /function isFrameGuardCurrent\(/);
+
+  // Execute panel.html's exact guard + paintPngBytes logic in a sandboxed VM with deferred createImageBitmap
+  const scriptMatch = panelHtml.match(/<script>([\s\S]*)<\/script>/);
+  assert.ok(scriptMatch, 'panel.html must contain inline script');
+  const scriptText = scriptMatch[1];
+  const guardStart = scriptText.indexOf('function captureFrameGuard(');
+  const guardEnd = scriptText.indexOf('async function inflateZlibBytes(');
+  assert.ok(guardStart > 0 && guardEnd > guardStart);
+  const paintSnippet = scriptText.slice(guardStart, guardEnd);
+
+  const draws = [];
+  const closedBmps = [];
+  const pendingBitmaps = [];
+  const mockState = { streamGen: 1, streamEpoch: 0, paintSeq: 0, lastPngPaintSeq: 0, selectedSessionId: 'vnc:a:5901' };
+  const sandbox = {
+    state: mockState,
+    currentSession: () => ({ id: mockState.selectedSessionId }),
+    el: { screenCanvas: { width: 0, height: 0 } },
+    ctx: {
+      drawImage(bmp) { draws.push(bmp.tag); },
+    },
+    magnifier: { refresh() {} },
+    recordFps() {},
+    Blob: class { constructor(parts) { this.parts = parts; } },
+    createImageBitmap: (blob) => new Promise((resolve) => {
+      const tag = Buffer.from(blob.parts[0]).toString('utf8');
+      pendingBitmaps.push(() => resolve({ width: 100, height: 80, tag, close() { closedBmps.push(tag); } }));
+    }),
+  };
+  vm.runInNewContext(
+    `${paintSnippet}; this.captureFrameGuard = captureFrameGuard; this.paintPngBytes = paintPngBytes;`,
+    sandbox,
+  );
+
+  // Start decoding Session A frame (epoch 0)
+  const guardA = sandbox.captureFrameGuard('vnc:a:5901');
+  const paintA = sandbox.paintPngBytes(Buffer.from('FRAME_A'), guardA);
+  // Switch session to B (epoch 1) BEFORE Session A's createImageBitmap resolves!
+  mockState.selectedSessionId = 'vnc:b:5902';
+  mockState.streamEpoch = 1;
+  mockState.paintSeq += 1;
+  // Start decoding Session B frame (epoch 1)
+  const guardB = sandbox.captureFrameGuard('vnc:b:5902');
+  const paintB = sandbox.paintPngBytes(Buffer.from('FRAME_B'), guardB);
+
+  // Resolve Session B first, then stale Session A
+  pendingBitmaps[1]();
+  pendingBitmaps[0]();
+  const [resA, resB] = await Promise.all([paintA, paintB]);
+  assert.equal(resA, false, 'Stale Session A frame must be discarded after async createImageBitmap');
+  assert.equal(resB, true, 'Current Session B frame must paint');
+  assert.deepEqual(draws, ['FRAME_B'], 'Session A must NEVER paint onto Session B canvas');
+  assert.ok(closedBmps.includes('FRAME_A') && closedBmps.includes('FRAME_B'), 'All ImageBitmaps must be closed');
+
+  // Same-epoch PNG-vs-dirty-rect ordering: slow PNG starts, newer dirty-rect advances paintSeq -> slow PNG MUST NOT overwrite dirty-rect!
+  const guardSlowPng = sandbox.captureFrameGuard('vnc:b:5902');
+  const paintSlowPng = sandbox.paintPngBytes(Buffer.from('SLOW_FALLBACK_PNG'), guardSlowPng);
+  // Newer dirty-rect frame arrives on same session & epoch and advances state.paintSeq
+  mockState.paintSeq += 1;
+  pendingBitmaps[2]();
+  const slowPngRes = await paintSlowPng;
+  assert.equal(slowPngRes, false, 'Slow PNG decode must be discarded once a newer dirty-rect frame advances paintSeq');
+  assert.deepEqual(draws, ['FRAME_B'], 'Slow fallback PNG must NEVER overwrite newer dirty-rect frame');
+});
+
+test('v0.4.3 P2: CUA provider bridge returns 400 JSON on malformed URL and clean HTTP 413 JSON with Connection: close on >1 MiB body', async (t) => {
+  const http = await import('node:http');
+  const net = await import('node:net');
+
+  const dir = await makeTempDir(t, 'audit-p2-bridge-');
+  const busDir = path.join(dir, 'bus');
+  const { driver } = createMockDriverFixture();
+  const uuService = createUuRemoteService({ systemDriver: driver, stateDir: dir });
+  const bridge = createCuaProviderBridge({
+    uuService,
+    env: { KIKI_CUA_BUS_DIR: busDir },
+    heartbeatMs: 0,
+  });
+  t.after(async () => {
+    await bridge.stop();
+    await uuService.dispose();
+  });
+
+  const leaseInfo = await bridge.start({});
+  const lease = JSON.parse(await readFile(leaseInfo.leasePath, 'utf8'));
+  const port = Number(new URL(lease.endpoint).port);
+
+  // 1. Malformed / non-origin-form URL returns structured 400 JSON without unhandled exception
+  const rawBadUrlResp = await new Promise((resolve, reject) => {
+    const sock = net.connect(port, '127.0.0.1', () => {
+      sock.write(
+        `GET http://[invalid HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${lease.authToken}\r\nConnection: close\r\n\r\n`,
+      );
+    });
+    const chunks = [];
+    sock.on('data', (c) => chunks.push(c));
+    sock.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    sock.on('error', reject);
+  });
+  assert.match(rawBadUrlResp, /^HTTP\/1\.1 400 /);
+  const badUrlJson = JSON.parse(rawBadUrlResp.split('\r\n\r\n')[1]);
+  assert.equal(badUrlJson.ok, false);
+  assert.equal(badUrlJson.code, 'bad_request');
+
+  // 2. Oversized (> 1 MiB) POST body returns clean HTTP 413 JSON with Connection: close
+  const oversizedBody = JSON.stringify({ targetId: 'uu:24780134', padding: 'x'.repeat(1_200_000) });
+  const res413 = await new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        path: '/v1/observe',
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${lease.authToken}`,
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(oversizedBody),
+        },
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          resolve({
+            statusCode: res.statusCode,
+            headers: res.headers,
+            body: JSON.parse(Buffer.concat(chunks).toString('utf8')),
+          });
+        });
+      },
+    );
+    req.on('error', (err) => {
+      // On Windows loopback, if server sends 413 + Connection: close while client still flushes, wait for response
+      if (!req.res) reject(err);
+    });
+    req.end(oversizedBody);
+  });
+  assert.equal(res413.statusCode, 413);
+  assert.equal(String(res413.headers.connection || '').toLowerCase(), 'close');
+  assert.equal(res413.body.ok, false);
+  assert.equal(res413.body.code, 'payload_too_large');
+
+  // 3. POST /v1/act with missing or empty actions returns structured 400 JSON (not 500)
+  for (const badBody of [{ targetId: 'uu:24780134' }, { targetId: 'uu:24780134', actions: [] }]) {
+    const badActRes = await fetch(`${lease.endpoint}/v1/act`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${lease.authToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(badBody),
+    });
+    assert.equal(badActRes.status, 400);
+    const badActJson = await badActRes.json();
+    assert.equal(badActJson.ok, false);
+    assert.equal(badActJson.code, 'bad_request');
+  }
+
+  // 4. Bridge remains healthy after malformed URL, 400, & 413 errors
+  const healthRes = await fetch(`${lease.endpoint}/v1/health`, {
+    headers: { Authorization: `Bearer ${lease.authToken}` },
+  });
+  assert.equal(healthRes.status, 200);
+  assert.equal((await healthRes.json()).ok, true);
 });
