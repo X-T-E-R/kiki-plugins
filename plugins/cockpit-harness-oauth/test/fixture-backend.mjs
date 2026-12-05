@@ -1,9 +1,22 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 
 const stateFile = process.env.COCKPIT_HARNESS_FIXTURE_STATE;
+let stateWriteSeq = 0;
 const leases = new Set();
 let sequence = Promise.resolve();
 let inputBuffer = '';
+
+function persistState(state) {
+  const payload = JSON.stringify(state);
+  const tmpFile = `${stateFile}.${process.pid}.${++stateWriteSeq}.tmp`;
+  writeFileSync(tmpFile, payload);
+  try {
+    renameSync(tmpFile, stateFile);
+  } catch {
+    writeFileSync(stateFile, payload);
+    try { unlinkSync(tmpFile); } catch {}
+  }
+}
 
 function record(event) {
   if (!stateFile) return;
@@ -13,7 +26,7 @@ function record(event) {
   state.requests ??= [];
   state.releases ??= [];
   state.requests.push(event);
-  writeFileSync(stateFile, JSON.stringify(state));
+  persistState(state);
 }
 
 function response(id, result, error) {
@@ -58,7 +71,7 @@ function handle(line) {
     })();
     state.releases ??= [];
     state.releases.push(input.params.leaseId);
-    writeFileSync(stateFile, JSON.stringify(state));
+    persistState(state);
     response(input.id, { released: true });
     return;
   }
@@ -84,7 +97,7 @@ process.stdin.on('end', async () => {
     })();
     state.eof = true;
     state.leaseCountAtEof = leases.size;
-    writeFileSync(stateFile, JSON.stringify(state));
+    persistState(state);
   }
   process.exit(0);
 });

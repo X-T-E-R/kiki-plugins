@@ -49,7 +49,18 @@ async function harness({ failRelease } = {}) {
     dataDir: path.join(root, 'data'),
   };
   const context = { settings, kikiHome: root, signal: new AbortController().signal };
-  const state = async () => JSON.parse(await readFile(stateFile, 'utf8'));
+  const state = async () => {
+    let lastError;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      try {
+        return JSON.parse(await readFile(stateFile, 'utf8'));
+      } catch (err) {
+        lastError = err;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    }
+    throw lastError;
+  };
   return { root, service, context, state, get spawnCount() { return spawnCount; }, get spawnArgs() { return spawnArgs; } };
 }
 
