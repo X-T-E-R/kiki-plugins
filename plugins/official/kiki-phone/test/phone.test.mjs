@@ -1241,7 +1241,8 @@ test('v0.4.0: non-destructive deviceId, per-serial concurrency, warm worker <80m
     await preview.dispose();
   } finally {
     await runner.close();
-    await rm(dir, { recursive: true, force: true });
+    await leaseStore.flush();
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1416,7 +1417,8 @@ test('Track 2 H1, H3, M2, L2, L4: env scrubbing, script sandbox isolation, takeo
     if (prevSecret === undefined) delete process.env.KIKI_TEST_SUPER_SECRET;
     else process.env.KIKI_TEST_SUPER_SECRET = prevSecret;
     await runner.close();
-    await rm(dir, { recursive: true, force: true });
+    await leaseStore.flush();
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
