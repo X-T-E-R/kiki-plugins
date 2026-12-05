@@ -1,5 +1,5 @@
 /**
- * Kiki Native Plugin Entrypoint for `kiki-visual-brief` (v0.4.3).
+ * Kiki Native Plugin Entrypoint for `kiki-visual-brief` (v0.4.4).
  * - Registers `brief_catalog`, `brief_compile`, and `brief_render` with exact definition parity.
  * - `brief_render` directly returns both the rendered poster PNG (`image_url`) and `image_path` / `poster_png`.
  * - Enforces normalized-IR proportion math and scarcity claim gates across compile, Studio, and render.

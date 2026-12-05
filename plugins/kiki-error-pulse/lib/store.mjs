@@ -260,6 +260,24 @@ export function recordStreakTransitionInIndex(index, streakInfo, nowMs) {
   }
 }
 
+export function refreshStreakEpisodeInIndex(index, streakInfo) {
+  if (!streakInfo || streakInfo.count < 2) return;
+  const sigEntry = index.signatures[streakInfo.signatureId];
+  if (sigEntry && streakInfo.count > (sigEntry.maxStreakLength || 1)) {
+    sigEntry.maxStreakLength = streakInfo.count;
+  }
+  for (let i = index.streakEpisodes.length - 1; i >= 0; i -= 1) {
+    if (index.streakEpisodes[i].id === streakInfo.streakId) {
+      const ep = index.streakEpisodes[i];
+      ep.signatureId = streakInfo.signatureId;
+      ep.signature = streakInfo.signature;
+      ep.timestamp = Math.max(ep.timestamp || 0, streakInfo.updatedAt);
+      ep.errorPreview = streakInfo.errorPreview;
+      return;
+    }
+  }
+}
+
 export function pruneIndex(index, nowMs = Date.now()) {
   const minHour = Math.floor(nowMs / 3600_000) - RETENTION_HOURS;
   const minTs = minHour * 3600_000;

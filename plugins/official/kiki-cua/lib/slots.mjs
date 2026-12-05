@@ -119,7 +119,7 @@ export function createCuaSlotHandlers(cuaService, { pluginId = KIKI_CUA_PLUGIN_I
         }
         const parts = [`Selected target: ${inv.selectedTargetId}`];
         if (active?.takeoverActive) {
-          parts.push('Human Takeover is ACTIVE on selected target (cua_act will pause until released)');
+          parts.push('Human Takeover is ACTIVE on selected target (plugin__kiki_cua__cua_act will pause until released)');
         }
         if (remote.length > 0) {
           parts.push(`Remote CUA targets (${remote.length}): ${remote.map((t) => `${t.id} (${t.label}, ${t.dimensions?.width}x${t.dimensions?.height})`).join('; ')}`);

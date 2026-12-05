@@ -1,6 +1,6 @@
 # Word Academic & Scientific Typesetting (`.docx`)
 
-Load when authoring or revising journal manuscripts, theses, technical reports, or grant proposals in `.docx`. Always verify uncommon property names with `office_help(format="docx", element="...")`.
+Load when authoring or revising journal manuscripts, theses, technical reports, or grant proposals in `.docx`. Load required `plugin__kiki_office__office_*` tools via `SelectTools` (and invoke via `CallTool` when present); always verify uncommon property names with `plugin__kiki_office__office_help(format="docx", element="...")`.
 
 ## 1. Three-Line Academic Table (三线表)
 
@@ -45,7 +45,7 @@ Apply `border.bottom: "single;6;000000"` to every header cell `tr[1]/tc[1..C]`. 
 - Set document defaults up front: `set /` with `{ "docDefaults.font": "Times New Roman", "docDefaults.fontSize": "10.5pt" }`.
 - Pair Latin and East Asian faces on paragraphs, runs, and table cells:
   `{ "font.ascii": "Times New Roman", "font.ea": "SimSun", "size": "10.5pt", "lineSpacing": "1.5x" }` (headings may use `SimHei`).
-- **Critical thesis pitfall**: Fixed exact line spacing (e.g., `lineSpacing: "20pt"`) on a paragraph containing an inline figure clips the top of the image. Always set `lineSpacing: "1x"` on figure paragraphs and verify `office_view(mode="issues", issueType="picture_clipped_by_line_spacing")` returns zero findings.
+- **Critical thesis pitfall**: Fixed exact line spacing (e.g., `lineSpacing: "20pt"`) on a paragraph containing an inline figure clips the top of the image. Always set `lineSpacing: "1x"` on figure paragraphs and verify `plugin__kiki_office__office_view(mode="issues", issueType="picture_clipped_by_line_spacing")` returns zero findings.
 
 ## 3. Native OMML Equations & Flush-Right Numbering
 
@@ -57,17 +57,17 @@ Apply `border.bottom: "single;6;000000"` to every header cell `tr[1]/tc[1..C]`. 
   1. Add paragraph under `/body`.
   2. Add center tab (`pos: 4150, val: "center"`) and right tab (`pos: 8300, val: "right"`) for A4 with 3.18 cm margins (recompute `(pageWidth - marginLeft - marginRight)` in twips for custom margins or 2-column sections).
   3. Add `run` `"\t"`, then `equation` (`mode: "inline"`), then `run` `"\t(1)"`.
-- **Verification**: check `office_view(mode="text")` shows Unicode Greek (`σ`, `α`, `β`), not literal `sigma`.
+- **Verification**: check `plugin__kiki_office__office_view(mode="text")` shows Unicode Greek (`σ`, `α`, `β`), not literal `sigma`.
 
 ## 4. Captions, Cross-References & Multi-Column Sections
 
 - **Placement**: Table captions go **ABOVE** tables with `keepNext: true` (prevents orphan captions); figure captions go **BELOW** figures.
 - **Auto-numbering (`SEQ`)**: build paragraph `"Table "` → `add` `type: "field"` `{ fieldType: "seq", identifier: "Table" }` → `add` `type: "run"` `{ text: ". Caption title" }` → optional `bookmark`. After all captions exist, run once: `set /` `{ recalcFields: "seq" }`. For TOC / `PAGE` / `PAGEREF`, also run `set /settings` `{ updateFields: true }`.
-- **Two-column journal layout**: insert `add /body` `type: "section"` `{ type: "continuous" }` after the single-column title/abstract, then `set /section[last()]` `{ columns: 2, columnSpace: "1cm" }`. Revert to single column with another continuous section and `columns: 1`. Because section breaks shift positional `p[N]` indices by +1, address existing paragraphs via stable `@paraId=` from `office_get`.
+- **Two-column journal layout**: insert `add /body` `type: "section"` `{ type: "continuous" }` after the single-column title/abstract, then `set /section[last()]` `{ columns: 2, columnSpace: "1cm" }`. Revert to single column with another continuous section and `columns: 1`. Because section breaks shift positional `p[N]` indices by +1, address existing paragraphs via stable `@paraId=` from `plugin__kiki_office__office_get`.
 - **Bibliography hanging indent**: `{ indent: 720, hangingIndent: 720 }` (0.5 in left indent with first line flush left; never use negative `ind.firstLine`). Keep heading numbering consistent with venue style (APA 7 unnumbered centered H1; IEEE Roman ALL-CAPS `I. INTRODUCTION`; Chicago/GB Arabic `1. Introduction`; References unnumbered).
 
 ## 5. Template Preservation, Tracked Changes & Gate
 
-- Inspect an existing template with `office_view(mode="outline")`, `office_get(path="/styles", depth=1)`, and `office_query(selector="comment")` before editing. Do not invent `style: "Caption"` unless defined in `/styles`.
-- Tracked revision: `office_set` with `find`, `replace`, and `props: { "revision.author": "Reviewer" }`. Bulk accept/reject: `set /revision[@author=Name]` `{ "revision.action": "accept" }`.
-- **Word Delivery Gate**: `office_validate` (0 errors) → `office_view(mode="issues")` (0 `picture_clipped_by_line_spacing` / `field_not_evaluated`) → `office_preview(pages="1-12", grid="auto")` → zoom suspect pages with `page=K`.
+- Inspect an existing template with `plugin__kiki_office__office_view(mode="outline")`, `plugin__kiki_office__office_get(path="/styles", depth=1)`, and `plugin__kiki_office__office_query(selector="comment")` before editing. Do not invent `style: "Caption"` unless defined in `/styles`.
+- Tracked revision: `plugin__kiki_office__office_set` with `find`, `replace`, and `props: { "revision.author": "Reviewer" }`. Bulk accept/reject: `set /revision[@author=Name]` `{ "revision.action": "accept" }`.
+- **Word Delivery Gate**: `plugin__kiki_office__office_validate` (0 errors) → `plugin__kiki_office__office_view(mode="issues")` (0 `picture_clipped_by_line_spacing` / `field_not_evaluated`) → `plugin__kiki_office__office_preview(pages="1-12", grid="auto")` → zoom suspect pages with `page=K`.

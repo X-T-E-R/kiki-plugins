@@ -149,7 +149,7 @@ export function createUuSlotHandlers(previewService, { pluginId = KIKI_UU_REMOTE
             {
               id: 'uu-remote-sessions',
               title: 'UU Remote sessions',
-              content: `Remote desktop sessions (${state.sessions.length}): ${summary}. Registered on kiki.cua.provider.v1 bus and controllable via uu_control or the UU Remote workspace tab.`,
+              content: `Remote desktop sessions (${state.sessions.length}): ${summary}. Registered on kiki.cua.provider.v1 bus and controllable via plugin__kiki_uu_remote__uu_control or the UU Remote workspace tab.`,
             },
           ],
         };

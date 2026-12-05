@@ -1,6 +1,6 @@
 # PowerPoint Research Presentations (`.pptx`)
 
-Load when building or refining lab group-meeting updates, conference oral talks, or thesis defense decks in `.pptx`. Always verify uncommon property names with `office_help(format="pptx", element="...")`.
+Load when building or refining lab group-meeting updates, conference oral talks, or thesis defense decks in `.pptx`. Load required `plugin__kiki_office__office_*` tools via `SelectTools` (and invoke via `CallTool` when present); always verify uncommon property names with `plugin__kiki_office__office_help(format="pptx", element="...")`.
 
 ## 1. Occasion Routing (Two Distinct Academic Archetypes)
 
@@ -27,7 +27,7 @@ Standard widescreen canvas: **`33.87 cm × 19.05 cm`** (`13.33" × 7.5"`), margi
   - Captions, axis labels, citations: **`12–14pt`** (never `<10pt`)
   - Height rule: `min shape height >= font_pt * 0.05 cm` per line to avoid text clipping.
 - **Metric-safe fonts**: `Arial`, `Calibri`, `Cambria`, `Times New Roman`, plus `Microsoft YaHei` / `SimHei` for CJK. Avoid `Aptos` (causes cross-platform metric drift).
-- Name key elements at creation (`name: "Title"`, `name: "AblationTbl"`) and address via `/slide[N]/shape[@name=Title]`. Preserve institutional templates by cloning layouts via `office_add(parent="/", from="/slide[K]")`.
+- Name key elements at creation (`name: "Title"`, `name: "AblationTbl"`) and address via `/slide[N]/shape[@name=Title]`. Preserve institutional templates by cloning layouts via `plugin__kiki_office__office_add(parent="/", from="/slide[K]")`.
 
 ## 3. High-Density Research Data Slides
 
@@ -43,15 +43,15 @@ Standard widescreen canvas: **`33.87 cm × 19.05 cm`** (`13.33" × 7.5"`), margi
   - Zero rounded cards with colored left-edge stripes.
   - Zero emoji as UI or bullet icons.
   - One primary finding per slide; keep claim and supporting plot/table side by side.
-  - Note: external local image paths are not read via `props.src` in `office_add`; only inline `data:image/*;base64,...` URIs are accepted without a separate host-admitted path.
+  - Note: external local image paths are not read via `props.src` in `plugin__kiki_office__office_add`; only inline `data:image/*;base64,...` URIs are accepted without a separate host-admitted path.
 
 ## 4. Two-Stage Contact-Sheet Visual QA (`--grid` Loop)
 
 1. **Whole-deck sweep in 1–2 calls**:
-   `office_preview(file, pages="1-12", grid="auto")` (for `.pptx`, `pages` accepts a single slide `"2"` or contiguous range `"1-12"`, not comma-separated lists; for >12 slides, follow with `"13-24"`). Audit deck rhythm, title-height consistency, whitespace balance, dark-on-dark contrast, clipped text, and off-slide collisions at a glance.
+   `plugin__kiki_office__office_preview(file, pages="1-12", grid="auto")` (for `.pptx`, `pages` accepts a single slide `"2"` or contiguous range `"1-12"`, not comma-separated lists; for >12 slides, follow with `"13-24"`). Audit deck rhythm, title-height consistency, whitespace balance, dark-on-dark contrast, clipped text, and off-slide collisions at a glance.
 2. **Targeted full-res zoom**:
-   For any dense ablation table, chart, or flagged slide `K`, inspect `office_preview(file, page=K)` or element crop `office_preview(file, page=K, range="/slide[K]/table[1]")`.
+   For any dense ablation table, chart, or flagged slide `K`, inspect `plugin__kiki_office__office_preview(file, page=K)` or element crop `plugin__kiki_office__office_preview(file, page=K, range="/slide[K]/table[1]")`.
 3. **Objective gate**:
-   - `office_validate(file)` → `count: 0`.
-   - `office_view(file, mode="issues")` → verify zero `shape_off_slide`, `low_contrast`, `picture_aspect_distorted`, `preset_adjust_refused`, `notes_unresolved_rid`, and `broken_part_ref`.
-   - `office_query(file, selector="*", compact=true, fields="x,y,width,height")` → quick coordinate audit across slides.
+   - `plugin__kiki_office__office_validate(file)` → `count: 0`.
+   - `plugin__kiki_office__office_view(file, mode="issues")` → verify zero `shape_off_slide`, `low_contrast`, `picture_aspect_distorted`, `preset_adjust_refused`, `notes_unresolved_rid`, and `broken_part_ref`.
+   - `plugin__kiki_office__office_query(file, selector="*", compact=true, fields="x,y,width,height")` → quick coordinate audit across slides.

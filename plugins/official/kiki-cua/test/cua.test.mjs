@@ -67,7 +67,7 @@ test('manifest, sync-manifest --check, validateRegistration, packageFiles, and v
 
   const manifest = JSON.parse(await readFile(path.join(pluginRoot, 'kimi.plugin.json'), 'utf8'));
   assert.equal(manifest.name, 'kiki-cua');
-  assert.equal(manifest.version, '0.1.7');
+  assert.equal(manifest.version, '0.1.8');
   assert.equal(__FAST_PANEL_BOOT_V2__, true);
   assert.equal(manifest.license, 'MIT');
   assert.equal(manifest.icon, './icon.svg');

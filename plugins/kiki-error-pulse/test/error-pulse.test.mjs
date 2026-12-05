@@ -31,7 +31,7 @@ async function withTempHome(fn) {
   }
 }
 
-function loopToolCall(toolCallId, name, args, time) {
+function loopToolCall(toolCallId, name, args, time, extra = {}) {
   return JSON.stringify({
     type: 'context.append_loop_event',
     time,
@@ -40,17 +40,19 @@ function loopToolCall(toolCallId, name, args, time) {
       toolCallId,
       name,
       args,
+      ...extra,
     },
   });
 }
 
-function loopToolResult(toolCallId, { output, isError = false, exitCode } = {}, time) {
+function loopToolResult(toolCallId, { output, isError = false, exitCode } = {}, time, extra = {}) {
   return JSON.stringify({
     type: 'context.append_loop_event',
     time,
     event: {
       type: 'tool.result',
       toolCallId,
+      ...extra,
       result: {
         output,
         ...(isError ? { isError: true } : {}),
@@ -995,6 +997,236 @@ test('P1-2: skips non-layout dirs (replay-checkpoints etc.), tolerates locked/va
     assert.ok(jumped.bytesRead <= 2.1 * 1024 * 1024, `Expected catch-up jump <= 2.1 MiB, got ${jumped.bytesRead}`);
     assert.equal(jumped.topSignatures.some((s) => s.signature.includes('FRESH_AFTER_JUMP_ERROR')), true);
     assert.equal(jumped.topSignatures.some((s) => s.signature.includes('SKIPPED_MID_GAP_ERROR')), false);
+  });
+});
+
+test('deduplicates same-step concurrent failures from activeStreak while preserving full error totals and cross-step streaks', async () => {
+  await withTempHome(async (kikiHome) => {
+    const now = Date.now();
+    const burstDir = path.join(kikiHome, 'sessions', 'ws_step', 'session_burst', 'agents', 'main');
+    const streakDir = path.join(kikiHome, 'sessions', 'ws_step', 'session_streak', 'agents', 'main');
+    await mkdir(burstDir, { recursive: true });
+    await mkdir(streakDir, { recursive: true });
+
+    // 1. 14 concurrent failures inside a single stepUuid: full error count = 14, maxStreakLength = 1, 0 streak episodes.
+    const burstStepUuid = 'step-uuid-concurrent-14';
+    const burstLines = [];
+    for (let i = 0; i < 14; i += 1) {
+      burstLines.push(
+        loopToolCall(`burst_${i}`, 'FetchURL', { url: `https://example.test/page/${i}` }, now - 5000 + i, {
+          stepUuid: burstStepUuid,
+        }),
+      );
+    }
+    for (let i = 0; i < 14; i += 1) {
+      burstLines.push(
+        loopToolResult(
+          `burst_${i}`,
+          { isError: true, output: '<system>ERROR: Tool execution failed.</system>\nHTTP 404 Not Found' },
+          now - 4900 + i,
+        ),
+      );
+    }
+    await writeFile(path.join(burstDir, 'wire.jsonl'), `${burstLines.join('\n')}\n`, 'utf8');
+
+    // 2. 4 distinct consecutive steps (mixing stepUuid, concurrent calls inside step 2, turnId+step fallback on step 3,
+    //    and two concurrent failures in step 4 with distinct errors): 7 total errors, maxStreakLength = 4, 1 episode (length 4)
+    //    whose preview/signature/timestamp reflect the latest concurrent failure in step 4.
+    const streakLines = [
+      // Step 1 (stepUuid)
+      loopToolCall('s1_a', 'Edit', { path: 'a.mjs' }, now - 4000, { stepUuid: 'step-uuid-1' }),
+      loopToolResult(
+        's1_a',
+        { isError: true, output: '<system>ERROR: Tool execution failed.</system>\nEdit mismatch in target file' },
+        now - 3990,
+      ),
+      // Step 2 (2 concurrent failures in the same stepUuid -> counts as 1 step toward streak, 2 toward total errors)
+      loopToolCall('s2_a', 'Edit', { path: 'b.mjs' }, now - 3900, { stepUuid: 'step-uuid-2' }),
+      loopToolCall('s2_b', 'Edit', { path: 'c.mjs' }, now - 3899, { stepUuid: 'step-uuid-2' }),
+      loopToolResult(
+        's2_a',
+        { isError: true, output: '<system>ERROR: Tool execution failed.</system>\nEdit mismatch in target file' },
+        now - 3890,
+      ),
+      loopToolResult(
+        's2_b',
+        { isError: true, output: '<system>ERROR: Tool execution failed.</system>\nEdit mismatch in target file' },
+        now - 3885,
+      ),
+      // Step 3 (2 concurrent failures using turnId+step fallback with no stepUuid -> counts as 1 step, 2 errors)
+      loopToolCall('s3_a', 'Edit', { path: 'd.mjs' }, now - 3800, { turnId: 'turn-7', step: 3 }),
+      loopToolCall('s3_b', 'Edit', { path: 'e.mjs' }, now - 3799, { turnId: 'turn-7', step: 3 }),
+      loopToolResult(
+        's3_a',
+        { isError: true, output: '<system>ERROR: Tool execution failed.</system>\nEdit mismatch in target file' },
+        now - 3790,
+      ),
+      loopToolResult(
+        's3_b',
+        { isError: true, output: '<system>ERROR: Tool execution failed.</system>\nEdit mismatch in target file' },
+        now - 3785,
+      ),
+      // Step 4 (unpaired tool.result carrying stepUuid + a later concurrent failure in the same stepUuid
+      // with a distinct error -> length stays 4, episode preview/signature/timestamp refresh to the latest failure)
+      loopToolResult(
+        's4_unpaired',
+        { isError: true, output: '<system>ERROR: Tool execution failed.</system>\nEdit mismatch in target file' },
+        now - 3700,
+        { name: 'Edit', stepUuid: 'step-uuid-4' },
+      ),
+      loopToolResult(
+        's4_unpaired_2',
+        {
+          isError: true,
+          output: '<system>ERROR: Tool execution failed.</system>\nLatest concurrent step-4 failure',
+        },
+        now - 3690,
+        { name: 'Edit', stepUuid: 'step-uuid-4' },
+      ),
+    ];
+    await writeFile(path.join(streakDir, 'wire.jsonl'), `${streakLines.join('\n')}\n`, 'utf8');
+
+    const svc = errorPulseServiceForTests({ kikiHome, now: () => now });
+    const summary = await svc.executeTool({ action: 'scan_now', windowHours: 24 });
+
+    // Burst session: 14 calls / 14 errors preserved, 0 streaks, maxStreakLength === 1
+    const fetchTool = summary.highErrorTools.find((t) => t.tool === 'FetchURL');
+    assert.ok(fetchTool);
+    assert.equal(fetchTool.calls, 14);
+    assert.equal(fetchTool.errors, 14);
+    assert.equal(fetchTool.streaks, 0);
+
+    const fetchSig = summary.topSignatures.find((s) => s.tool === 'FetchURL');
+    assert.ok(fetchSig);
+    assert.equal(fetchSig.count, 14);
+    assert.equal(fetchSig.streaks, 0);
+    assert.equal(fetchSig.maxStreakLength, 1);
+
+    const fetchSamples = await svc.executeTool({ action: 'samples', signatureId: fetchSig.signatureId, windowHours: 24 });
+    assert.equal(fetchSamples.windowCount, 14);
+    assert.equal(fetchSamples.streaks, 0);
+    assert.equal(fetchSamples.maxStreakLength, 1);
+
+    const fetchStreaks = await svc.executeTool({ action: 'streaks', toolFilter: 'FetchURL', windowHours: 24 });
+    assert.equal(fetchStreaks.totalStreaks, 0);
+    assert.equal(fetchStreaks.episodes.length, 0);
+    assert.equal(fetchStreaks.hotspots.length, 0);
+
+    // Cross-step session: 7 total errors preserved across 4 distinct steps -> 1 episode of length 4, maxStreakLength === 4
+    const editTool = summary.highErrorTools.find((t) => t.tool === 'Edit');
+    assert.ok(editTool);
+    assert.equal(editTool.calls, 7);
+    assert.equal(editTool.errors, 7);
+    assert.equal(editTool.streaks, 1);
+
+    const editSig = summary.topSignatures.find((s) => s.tool === 'Edit' && s.signature.includes('Edit mismatch'));
+    assert.ok(editSig);
+    assert.equal(editSig.count, 6);
+    assert.equal(editSig.streaks, 1);
+    assert.equal(editSig.maxStreakLength, 4);
+
+    const latestStep4Sig = summary.topSignatures.find(
+      (s) => s.tool === 'Edit' && s.signature.includes('Latest concurrent step-4 failure'),
+    );
+    assert.ok(latestStep4Sig);
+    assert.equal(latestStep4Sig.count, 1);
+    assert.equal(latestStep4Sig.maxStreakLength, 4);
+
+    const editStreaks = await svc.executeTool({ action: 'streaks', toolFilter: 'Edit', windowHours: 24 });
+    assert.equal(editStreaks.totalStreaks, 1);
+    assert.equal(editStreaks.episodes.length, 1);
+    assert.equal(editStreaks.episodes[0].tool, 'Edit');
+    assert.equal(editStreaks.episodes[0].length, 4);
+    assert.equal(editStreaks.episodes[0].timestamp, now - 3690);
+    assert.ok(editStreaks.episodes[0].signature.includes('Latest concurrent step-4 failure'));
+    assert.ok(editStreaks.episodes[0].errorPreview.includes('Latest concurrent step-4 failure'));
+  });
+});
+
+test('index-v1.json without lastStepKey/stepKey in tailState remains backward compatible across incremental scans', async () => {
+  await withTempHome(async (kikiHome) => {
+    const now = Date.now();
+    const dir = path.join(kikiHome, 'sessions', 'ws_compat', 'session_compat', 'agents', 'main');
+    await mkdir(dir, { recursive: true });
+    const wirePath = path.join(dir, 'wire.jsonl');
+    const initialContent = `${loopToolCall('legacy_1', 'Bash', { command: 'false' }, now - 3000)}\n${loopToolResult(
+      'legacy_1',
+      { isError: true, output: '<system>ERROR: Tool execution failed.</system>\nLEGACY_FAIL\nExit code: 1' },
+      now - 2950,
+    )}\n`;
+    await writeFile(wirePath, initialContent, 'utf8');
+    const st = await stat(wirePath);
+
+    // Seed a v0.1.2-shaped index-v1.json whose tailState has no lastStepKey or stepKey fields.
+    const legacyIndex = createEmptyIndex();
+    const legacySig = buildErrorSignature({ kind: 'tool', tool: 'Bash', rawError: 'LEGACY_FAIL\nExit code: 1' });
+    recordErrorSignatureInIndex(
+      legacyIndex,
+      {
+        sig: legacySig,
+        sample: {
+          workspace: 'ws_compat',
+          sessionId: 'session_compat',
+          agentId: 'main',
+          timestamp: now - 2950,
+          tool: 'Bash',
+          argsPreview: '{"command":"false"}',
+          errorPreview: 'LEGACY_FAIL Exit code: 1',
+        },
+        timestamp: now - 2950,
+        countUncountedToolCall: true,
+      },
+      now,
+    );
+    legacyIndex.files['ws_compat/session_compat/agents/main/wire.jsonl'] = {
+      size: st.size,
+      mtimeMs: st.mtimeMs,
+      offset: st.size,
+      workspace: 'ws_compat',
+      tailState: {
+        activeStreak: {
+          streakId: 'session_compat:main:0:1',
+          tool: 'Bash',
+          count: 1,
+          signatureId: legacySig.id,
+          signature: legacySig.signature,
+          startedAt: now - 2950,
+          updatedAt: now - 2950,
+          workspace: 'ws_compat',
+          sessionId: 'session_compat',
+          agentId: 'main',
+          errorPreview: 'LEGACY_FAIL Exit code: 1',
+        },
+      },
+    };
+    const indexPath = path.join(kikiHome, 'plugins', 'data', 'kiki-error-pulse', 'index-v1.json');
+    await writeIndexAtomic(indexPath, legacyIndex, now);
+
+    // Append a new step with 2 concurrent failures: first advances legacy count 1 -> 2, second deduplicates in same step!
+    const appended = [
+      loopToolCall('new_1', 'Bash', { command: 'false' }, now - 1000, { stepUuid: 'step-next' }),
+      loopToolCall('new_2', 'Bash', { command: 'false' }, now - 999, { stepUuid: 'step-next' }),
+      loopToolResult(
+        'new_1',
+        { isError: true, output: '<system>ERROR: Tool execution failed.</system>\nLEGACY_FAIL\nExit code: 1' },
+        now - 950,
+      ),
+      loopToolResult(
+        'new_2',
+        { isError: true, output: '<system>ERROR: Tool execution failed.</system>\nLEGACY_FAIL\nExit code: 1' },
+        now - 940,
+      ),
+    ].join('\n') + '\n';
+    await appendFile(wirePath, appended, 'utf8');
+
+    const svc = errorPulseServiceForTests({ kikiHome, now: () => now });
+    const after = await svc.executeTool({ action: 'scan_now', windowHours: 24 });
+    assert.equal(after.totals.errors, 3);
+    assert.equal(after.totals.streaks, 1);
+
+    const streaks = await svc.executeTool({ action: 'streaks', toolFilter: 'Bash', windowHours: 24 });
+    assert.equal(streaks.episodes.length, 1);
+    assert.equal(streaks.episodes[0].length, 2);
   });
 });
 

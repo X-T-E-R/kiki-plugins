@@ -5,7 +5,7 @@ description: Inspect recurring tool failures, normalized error signatures, retry
 
 # Error Pulse (`error_pulse_report`)
 
-Use `plugin__kiki_error_pulse__error_pulse_report` to inspect recurring tool failures, retry streaks, and session lifecycle anomalies from the persisted incremental index without reading raw `wire.jsonl` logs by hand.
+Load `plugin__kiki_error_pulse__error_pulse_report` via `SelectTools` (and invoke via `CallTool` when present) to inspect recurring tool failures, retry streaks, and session lifecycle anomalies from the persisted incremental index without reading raw `wire.jsonl` logs by hand.
 
 ## Workflow
 
@@ -15,7 +15,7 @@ Use `plugin__kiki_error_pulse__error_pulse_report` to inspect recurring tool fai
    - Runs a single-flight incremental byte-cursor scan over changed `wire.jsonl` files (unchanged files skip in O(1) with zero reads) and returns `scanDurationMs`, `filesScanned`, `filesSkippedUnchanged`, `bytesRead`, and `budgetPaused`.
 3. **Drill into a specific cluster (`action: "samples"` or `action: "streaks"`)**:
    - Pass `signatureId` from `topSignatures` to `action: "samples"` to inspect up to 5 redacted samples (`workspace`, `sessionId`, `agentId`, `argsPreview`, `errorPreview`).
-   - Pass `action: "streaks"` (with optional `toolFilter` such as `"Bash"` or `"CallTool:..."`) to locate consecutive same-tool retry walls (`>= 2` back-to-back errors in one session).
+   - Pass `action: "streaks"` (with optional `toolFilter` such as `"Bash"` or `"CallTool:..."`) to locate consecutive same-tool retry walls (`>= 2` consecutive steps in one session; concurrent failures within the same step coalesce into one step).
 
 ## Operating rules
 

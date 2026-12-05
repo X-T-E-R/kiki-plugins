@@ -1,6 +1,6 @@
 {
   "name": "kiki-office",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Create, inspect, edit, validate and preview Word, Excel and PowerPoint files locally with pinned OfficeCLI.",
   "license": "MIT",
   "icon": "./icon.svg",

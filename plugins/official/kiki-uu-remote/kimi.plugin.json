@@ -1,6 +1,6 @@
 {
   "name": "kiki-uu-remote",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "Discover, preview, and operate NetEase UU Remote (GameViewer), Proxmox VE QEMU VMs (RFB 3.8 over SSH vncproxy with QMP/QGA fallback), and direct/SSH-tunneled VNC desktops with lossless dirty-rect capture, zoom & opt-in grid overlay, Human Takeover abort/release, and kiki.cua.provider.v1 integration.",
   "license": "MIT",
   "icon": "./icon.svg",
@@ -20,7 +20,7 @@
   "skills": [
     "./skills"
   ],
-  "systemPrompt": "Use the uu-remote skill for NetEase UU Remote (GameViewer), Proxmox VE QEMU VM (pve:<ssh_host>:<vmid>, RFB primary with QMP/QGA fallback), and direct/SSH-tunneled VNC (vnc:<host>:<port>) remote desktop tasks. Inspect sessions and paired devices with uu_sessions or uu_status first; use uu_launch to connect/disconnect a specific deviceId, PVE VM (pveHost+vmid), or VNC target (vncHost+vncPort+in-memory vncPassword; never omit deviceId on disconnect), or rescue off-screen windows. Observe and control sessions via uu_control with normalized_1000 [0..1000] coordinates, zoom/zoomRelative, opt-in overlay=\"grid\", and optional screenshotId geometry guard. Stop immediately when Human Takeover (human_takeover_active) is engaged, handle unicode_input_unsupported explicitly when a remote guest lacks ExtendedClipboard/QGA, and avoid Ctrl+Alt+* shortcuts on UU Remote windows.",
+  "systemPrompt": "Use the uu-remote skill for NetEase UU Remote (GameViewer), Proxmox VE QEMU VM (pve:<ssh_host>:<vmid>, RFB primary with QMP/QGA fallback), and direct/SSH-tunneled VNC (vnc:<host>:<port>) remote desktop tasks. All kiki-uu-remote tools are namespaced as plugin__kiki_uu_remote__<tool> (load deferred tools via SelectTools with exact names and invoke via CallTool when present): inspect sessions and paired devices with plugin__kiki_uu_remote__uu_sessions or plugin__kiki_uu_remote__uu_status first; use plugin__kiki_uu_remote__uu_launch to connect/disconnect a specific deviceId, PVE VM (pveHost+vmid), or VNC target (vncHost+vncPort+in-memory vncPassword; never omit deviceId on disconnect), or rescue off-screen windows. Observe and control sessions via plugin__kiki_uu_remote__uu_control with normalized_1000 [0..1000] coordinates, zoom/zoomRelative, opt-in overlay=\"grid\", and optional screenshotId geometry guard. Stop immediately when Human Takeover (human_takeover_active) is engaged, handle unicode_input_unsupported explicitly when a remote guest lacks ExtendedClipboard/QGA, and avoid Ctrl+Alt+* shortcuts on UU Remote windows.",
   "x-kiki": {
     "engines": {
       "kiki": "^0.4.0"

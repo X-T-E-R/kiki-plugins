@@ -89,7 +89,7 @@
       "id": "kiki-office",
       "tier": "official",
       "displayName": "Kiki Office Suite",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "description": "Create, inspect, edit, validate and preview local Word, Excel and PowerPoint files.",
       "keywords": [
         "office",
@@ -389,7 +389,7 @@
       "id": "kiki-bilibili",
       "tier": "official",
       "displayName": "Kiki Bilibili",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "description": "Search and understand Bilibili videos, manage comments and notifications, and publish through bili-agent.",
       "keywords": [
         "bilibili",
@@ -450,7 +450,7 @@
       "id": "kiki-phone",
       "tier": "official",
       "displayName": "Kiki Phone",
-      "version": "0.4.2",
+      "version": "0.4.3",
       "description": "Prepare the runtime, then use Mobilewright semantic scripts or Mobile MCP to operate a connected Android or iOS phone. Rooted Android also supports su commands.",
       "keywords": [
         "phone",
@@ -565,7 +565,7 @@
       "id": "kiki-cua",
       "tier": "official",
       "displayName": "Kiki Computer Use",
-      "version": "0.1.7",
+      "version": "0.1.8",
       "description": "Operate local multi-DPI desktops and registered remote display/input target providers with native zoom cropping, human-takeover protection and live workspace preview.",
       "keywords": [
         "computer-use",
@@ -595,7 +595,7 @@
       "id": "kiki-uu-remote",
       "tier": "official",
       "displayName": "UU Remote",
-      "version": "0.4.3",
+      "version": "0.4.4",
       "description": "Connect, preview, and operate NetEase UU Remote (GameViewer), Proxmox VE QEMU VMs (RFB 3.8 over SSH with QMP/QGA fallback), and direct/SSH-tunneled VNC desktops, bridged into Kiki Computer Use.",
       "keywords": [
         "uu-remote",
@@ -704,7 +704,7 @@
       "id": "kiki-visual-brief",
       "tier": "official",
       "displayName": "Visual Brief Studio",
-      "version": "0.4.3",
+      "version": "0.4.4",
       "description": "Deterministic BriefMark (MDX/Markdown) to 100% offline visual brief compiler with 8 heterogeneous structural shells, auto content routing, OKLCH contrast solver, epistemic/arithmetic claim gates, Playwright poster gate, and live Studio panel.",
       "keywords": [
         "visual-brief",

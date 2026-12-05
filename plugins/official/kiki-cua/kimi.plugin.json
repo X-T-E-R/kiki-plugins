@@ -1,6 +1,6 @@
 {
   "name": "kiki-cua",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Operate local desktop displays, windows, and cross-plugin remote computer-use targets with high-precision DPI/zoom capture, human-takeover protection, and live workspace preview.",
   "license": "MIT",
   "icon": "./icon.svg",
@@ -24,7 +24,7 @@
   "skills": [
     "./skills"
   ],
-  "systemPrompt": "Use the computer-control skill for desktop or remote target GUI tasks. Inspect available displays and remote providers with cua_targets first when target selection is uncertain, capture with cua_observe (use zoom on dense high-DPI controls before clicking), batch deterministic micro-actions in cua_act (observeAfter=true returns the settled screenshot in one step), and stop immediately if human_takeover_active or uipi_elevated_window is reported unless the user explicitly instructs otherwise.",
+  "systemPrompt": "Use the computer-control skill for desktop or remote target GUI tasks. All kiki-cua tools are namespaced as plugin__kiki_cua__<tool> (load deferred tools via SelectTools with exact names and invoke via CallTool when present): inspect available displays and remote providers with plugin__kiki_cua__cua_targets first when target selection is uncertain, capture with plugin__kiki_cua__cua_observe (use zoom on dense high-DPI controls before clicking), batch deterministic micro-actions in plugin__kiki_cua__cua_act (observeAfter=true returns the settled screenshot in one step), manage local windows with plugin__kiki_cua__cua_windows, and stop immediately if human_takeover_active or uipi_elevated_window is reported unless the user explicitly instructs otherwise.",
   "x-kiki": {
     "engines": {
       "kiki": "^0.4.0"

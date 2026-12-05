@@ -77,7 +77,7 @@ const cases = [
 
 test('manifest equals native registrations; runtime has no plan/mock-only tools', async () => {
   const manifest = JSON.parse(await readFile(path.join(root, 'kimi.plugin.json'), 'utf8'));
-  assert.equal(manifest.version, '0.2.1');
+  assert.equal(manifest.version, '0.2.2');
   assert.deepEqual(manifest['x-kiki'].tools, definitions);
   assert.deepEqual(manifest['x-kiki'].permissions.exec, ['bili', 'python', 'ffmpeg']);
   const settingsSchema = manifest['x-kiki'].settings.schema;

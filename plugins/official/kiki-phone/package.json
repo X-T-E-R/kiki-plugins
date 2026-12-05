@@ -1,6 +1,6 @@
 {
   "name": "@kiki/phone-business",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Host-independent Kiki Phone business implementation",
   "type": "module",
   "license": "MIT AND Apache-2.0",

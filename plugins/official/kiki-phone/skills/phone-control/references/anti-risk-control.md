@@ -28,7 +28,7 @@ Use this reference before automating apps that run client-side bot/gesture telem
 
 ## 2. Humanized Input Primitives & Rhythm Rules (L2)
 
-### Available `phone_run` Helpers (Default Humanized + Raw Escape Hatch)
+### Available `plugin__kiki_phone__phone_run` Helpers (Default Humanized + Raw Escape Hatch)
 
 - **Default protection on `screen.tap()`, `screen.swipe()`, and `locator.tap()`**:
   - Whenever gesture replay (`screen.gesture`) is available, `screen.tap(x, y)`, `screen.swipe(...)` (`direction` or `(x1, y1, x2, y2, duration?)`), and `locator.tap()` automatically execute humanized trajectories so forgetful scripts never leak `0ms` dead-center taps or collinear constant-velocity swipes.
@@ -47,7 +47,7 @@ Use this reference before automating apps that run client-side bot/gesture telem
 ### Anti-Decoy Rhythm Rule (No Random Blind Actions)
 
 - **Never insert random fake taps, aimless scrolling, or "account-warming" wandering loops** to mask LLM thinking latency. Empirical evaluation (`arXiv:2604.09574`) shows blind decoy actions frequently hit banners/ads/popups and collapse multi-step task completion rates (`0.75 -> 0.15`).
-- Instead, **coalesce predictable same-screen micro-steps into one `phone_run` call** (for example: tap search box -> `humanDelay(350, 700)` -> type query -> `humanTap(searchButtonBox)`) so intra-page cadence looks continuous rather than spaced by uniform `8-12s` model turns. Keep attached screenshots `<= 5-6` per task to stay well under HTTP 413 payload limits; pass `{ attach: false, path }` for disk-only evidence.
+- Instead, **coalesce predictable same-screen micro-steps into one `plugin__kiki_phone__phone_run` call** (for example: tap search box -> `humanDelay(350, 700)` -> type query -> `humanTap(searchButtonBox)`) so intra-page cadence looks continuous rather than spaced by uniform `8-12s` model turns. Keep attached screenshots `<= 5-6` per task to stay well under HTTP 413 payload limits; pass `{ attach: false, path }` for disk-only evidence.
 
 ### Tier S Pure-Vision Pattern
 

@@ -31,7 +31,7 @@ function createRegisteredTools() {
 test('manifest registration matches TOOL_DEFINITIONS exactly and exposes all 3 tools', () => {
   const manifest = JSON.parse(readFileSync(path.join(PLUGIN_ROOT, 'kimi.plugin.json'), 'utf8'));
   assert.equal(manifest.name, 'kiki-visual-brief');
-  assert.equal(manifest.version, '0.4.3');
+  assert.equal(manifest.version, '0.4.4');
   assert.deepEqual(manifest['x-kiki'].tools, TOOL_DEFINITIONS);
 
   const tools = createRegisteredTools();

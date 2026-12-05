@@ -1,12 +1,12 @@
 {
   "name": "kiki-visual-brief",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "Deterministic BriefMark (MDX/Markdown) to offline visual brief compiler with 8 heterogeneous structural shells, auto content routing, OKLCH surface contrast solver, epistemic/arithmetic claim gates, Playwright poster gate, and sandboxed Studio panel.",
   "author": "Kiki",
   "license": "MIT",
   "homepage": "https://github.com/X-T-E-R/kiki-plugins/tree/main/plugins/official/kiki-visual-brief",
   "icon": "./icon.svg",
-  "systemPrompt": "Use `brief_catalog` to inspect the 8 heterogeneous structural shells, auto-routing policy, legacy aliases, and BriefMark components. Author concise `.brief.mdx` briefs and compile in-memory with `brief_compile` or render gated `@3x/@2x` poster PNGs directly with `brief_render` (which directly returns both the rendered poster image and its `image_path` / `poster_png` address). Users can open the live Studio panel with `/brief-studio`.",
+  "systemPrompt": "All kiki-visual-brief tools are namespaced as plugin__kiki_visual_brief__<tool> (load deferred tools via SelectTools with exact names and invoke via CallTool when present). Use `plugin__kiki_visual_brief__brief_catalog` to inspect the 8 heterogeneous structural shells, auto-routing policy, legacy aliases, and BriefMark components. Author concise `.brief.mdx` briefs and compile in-memory with `plugin__kiki_visual_brief__brief_compile` or render gated `@3x/@2x` poster PNGs directly with `plugin__kiki_visual_brief__brief_render` (which directly returns both the rendered poster image and its `image_path` / `poster_png` address). Users can open the live Studio panel with `/brief-studio`.",
   "interface": {
     "displayName": "Visual Brief Studio",
     "shortDescription": "BriefMark compiler with 8 heterogeneous structural shells, auto routing, and sandboxed Studio",

@@ -1,12 +1,12 @@
 # Excel Experimental Data, Statistics & Charts (`.xlsx`)
 
-Load when building or auditing lab data workbooks, statistical analyses, or publication-ready tables and charts in `.xlsx`. Always verify uncommon property names with `office_help(format="xlsx", element="...")`.
+Load when building or auditing lab data workbooks, statistical analyses, or publication-ready tables and charts in `.xlsx`. Load required `plugin__kiki_office__office_*` tools via `SelectTools` (and invoke via `CallTool` when present); always verify uncommon property names with `plugin__kiki_office__office_help(format="xlsx", element="...")`.
 
 ## 1. Three-Sheet Scientific Architecture
 
 Separate immutable source measurements from calculations and figures:
 
-1. **`Raw_Data`**: untouched replicate measurements. Ingest `.csv`/`.tsv` in one call via `office_import(file, sheet="/Raw_Data", source="data/exp.csv", header=true)` (source file stays untouched; up to 16 MiB). Document physical units in column headers (`YS (MPa)`, `Elongation (%)`, `Temp (K)`).
+1. **`Raw_Data`**: untouched replicate measurements. Ingest `.csv`/`.tsv` in one call via `plugin__kiki_office__office_import(file, sheet="/Raw_Data", source="data/exp.csv", header=true)` (source file stays untouched; up to 16 MiB). Document physical units in column headers (`YS (MPa)`, `Elongation (%)`, `Temp (K)`).
 2. **`Analysis`**: derived summary metrics (`Mean`, `SD`, `SEM`, `95% CI`, `p-value`, `R²`, slope) driven strictly by cross-sheet Excel formulas (`'Raw_Data'!B2:B11`). Never hardcode calculated statistics.
 3. **`Summary_Charts`**: clean reporting tables and native OOXML charts referencing `Analysis` with sheet-prefixed ranges.
 
@@ -20,8 +20,8 @@ OfficeCLI evaluates core statistical formulas natively on write without LibreOff
   Replace `=CONFIDENCE.T(0.05, SD, n)` with the exact mathematical equivalent:
   `=T.INV.2T(0.05, n-1)*SD/SQRT(n)` (evaluates live cleanly).
 - Guard every denominator against zero/blank cells: `=IFERROR(A2/B2, "N/A")` or `=IF(COUNT(B2:B10)<2, "", STDEV.S(B2:B10))`.
-- Inside `office_batch` cell `props`, never use ambiguous `"color"`—use explicit `"font.color"` and `"fill"`.
-- A green formula evaluation proves syntax, not scientific correctness: spot-check 2–3 key cells with `office_get` to confirm both `formula` and plausible `computedValue`.
+- Inside `plugin__kiki_office__office_batch` cell `props`, never use ambiguous `"color"`—use explicit `"font.color"` and `"fill"`.
+- A green formula evaluation proves syntax, not scientific correctness: spot-check 2–3 key cells with `plugin__kiki_office__office_get` to confirm both `formula` and plausible `computedValue`.
 
 ## 3. Publication Number Formats, Column Widths & Print Layout
 
@@ -36,9 +36,9 @@ OfficeCLI evaluates core statistical formulas natively on write without LibreOff
 
 Do not dump entire multi-thousand-row sheets at once:
 
-1. `office_view(file, mode="outline")` — inspect sheet names and exact used dimensions.
-2. `office_view(file, mode="text", range="Raw_Data!A1:H60", cols="A,B,C,D", json=true)` — windowed read with exact `totalRows` and truncation flags (up to 500 rows / 2000 cells per call).
-3. `office_query(file, selector="cell:has(formula)")` or `'Raw_Data!row[YS>950]'` — targeted audit of formulas or outlier rows.
+1. `plugin__kiki_office__office_view(file, mode="outline")` — inspect sheet names and exact used dimensions.
+2. `plugin__kiki_office__office_view(file, mode="text", range="Raw_Data!A1:H60", cols="A,B,C,D", json=true)` — windowed read with exact `totalRows` and truncation flags (up to 500 rows / 2000 cells per call).
+3. `plugin__kiki_office__office_query(file, selector="cell:has(formula)")` or `'Raw_Data!row[YS>950]'` — targeted audit of formulas or outlier rows.
 
 ## 5. Native Scientific Charts
 
@@ -77,6 +77,6 @@ Add charts with explicit sheet-prefixed `dataRange` (or `seriesN.{name,values,ca
 
 ## 6. Excel Delivery Gate
 
-1. `office_validate(file)` → `count: 0`.
-2. `office_view(file, mode="issues")` → verify zero `formula_eval_error`, `formula_not_evaluated`, `formula_cache_stale`, `formula_ref_missing_sheet`, `numeric_overflow`, `definedname_broken`, and `chart_series_ref_missing_sheet`.
-3. `office_preview(file, range="Analysis!A1:J25")` (and `Summary_Charts` range) → visually check alignment, legends, axis labels, and zero `###` clipping.
+1. `plugin__kiki_office__office_validate(file)` → `count: 0`.
+2. `plugin__kiki_office__office_view(file, mode="issues")` → verify zero `formula_eval_error`, `formula_not_evaluated`, `formula_cache_stale`, `formula_ref_missing_sheet`, `numeric_overflow`, `definedname_broken`, and `chart_series_ref_missing_sheet`.
+3. `plugin__kiki_office__office_preview(file, range="Analysis!A1:J25")` (and `Summary_Charts` range) → visually check alignment, legends, axis labels, and zero `###` clipping.

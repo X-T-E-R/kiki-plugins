@@ -17,6 +17,7 @@ import {
   recordErrorSignatureInIndex,
   recordStreakTransitionInIndex,
   recordToolCallInIndex,
+  refreshStreakEpisodeInIndex,
   writeIndexAtomic,
 } from './store.mjs';
 
@@ -593,12 +594,26 @@ export class ErrorPulseService {
             );
 
             if (runtimeState.activeStreak && runtimeState.activeStreak.tool === obs.tool) {
-              runtimeState.activeStreak.count += 1;
-              runtimeState.activeStreak.updatedAt = obs.timestamp;
-              runtimeState.activeStreak.signatureId = sig.id;
-              runtimeState.activeStreak.signature = sig.signature;
-              runtimeState.activeStreak.errorPreview = errorPreview;
-              recordStreakTransitionInIndex(index, runtimeState.activeStreak, scanNowMs);
+              if (obs.stepKey && obs.stepKey === runtimeState.activeStreak.lastStepKey) {
+                if (obs.timestamp >= (runtimeState.activeStreak.updatedAt || 0)) {
+                  runtimeState.activeStreak.updatedAt = obs.timestamp;
+                  runtimeState.activeStreak.signatureId = sig.id;
+                  runtimeState.activeStreak.signature = sig.signature;
+                  runtimeState.activeStreak.errorPreview = errorPreview;
+                  if (runtimeState.activeStreak.count >= 2) {
+                    refreshStreakEpisodeInIndex(index, runtimeState.activeStreak);
+                  }
+                }
+              } else {
+                runtimeState.activeStreak.count += 1;
+                runtimeState.activeStreak.updatedAt = obs.timestamp;
+                runtimeState.activeStreak.signatureId = sig.id;
+                runtimeState.activeStreak.signature = sig.signature;
+                runtimeState.activeStreak.errorPreview = errorPreview;
+                if (obs.stepKey) runtimeState.activeStreak.lastStepKey = obs.stepKey;
+                else delete runtimeState.activeStreak.lastStepKey;
+                recordStreakTransitionInIndex(index, runtimeState.activeStreak, scanNowMs);
+              }
             } else {
               runtimeState.activeStreak = {
                 streakId: `${effSessionId}:${effAgentId}:${approxOffset}:${obs.timestamp}`,
@@ -612,6 +627,7 @@ export class ErrorPulseService {
                 sessionId: effSessionId,
                 agentId: effAgentId,
                 errorPreview,
+                ...(obs.stepKey ? { lastStepKey: obs.stepKey } : {}),
               };
             }
             continue;

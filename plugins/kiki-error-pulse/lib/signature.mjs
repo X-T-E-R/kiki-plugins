@@ -471,6 +471,22 @@ function normalizeTimestampMs(value, fallbackMs) {
   return fallbackMs;
 }
 
+function extractStepKey(ev, root) {
+  const stepUuid =
+    (typeof ev?.stepUuid === 'string' && ev.stepUuid.trim()) ||
+    (typeof root?.stepUuid === 'string' && root.stepUuid.trim()) ||
+    '';
+  if (stepUuid) return stepUuid;
+  for (const source of [ev, root]) {
+    if (source?.turnId != null && source?.step != null) {
+      const turn = String(source.turnId).trim();
+      const step = String(source.step).trim();
+      if (turn && step) return `${turn}:${step}`;
+    }
+  }
+  return null;
+}
+
 function stringifyToolOutput(output) {
   if (typeof output === 'string') return output;
   if (Array.isArray(output)) {
@@ -518,6 +534,7 @@ export function extractLineObservations(line, fileState, fallbackTsMs) {
             countedCall: true,
             isError: false,
             timestamp: pending.timestamp || fallbackTsMs,
+            stepKey: pending.stepKey ?? null,
           },
         ];
       }
@@ -554,6 +571,7 @@ export function extractLineObservations(line, fileState, fallbackTsMs) {
     const rawArgs = ev.args ?? ev.arguments ?? ev.input;
     const tool = resolveToolDisplayName(ev.name ?? ev.tool ?? ev.toolName, rawArgs);
     const callId = ev.toolCallId ?? ev.id ?? ev.callId;
+    const stepKey = extractStepKey(ev, root);
     if (typeof callId === 'string' && callId) {
       if (fileState.pendingCalls.size >= 64) {
         const oldestKey = fileState.pendingCalls.keys().next().value;
@@ -563,6 +581,7 @@ export function extractLineObservations(line, fileState, fallbackTsMs) {
         tool,
         argsPreview: formatArgsPreview(rawArgs, 160),
         timestamp,
+        ...(stepKey ? { stepKey } : {}),
       });
     }
     return [{ type: 'tool_call', tool, timestamp, ...lineMeta }];
@@ -573,6 +592,7 @@ export function extractLineObservations(line, fileState, fallbackTsMs) {
     const callId = ev.toolCallId ?? ev.id ?? ev.callId;
     const pending = typeof callId === 'string' && callId ? fileState.pendingCalls.get(callId) : undefined;
     if (pending) fileState.pendingCalls.delete(callId);
+    const stepKey = pending?.stepKey ?? extractStepKey(ev, root);
 
     const res = ev.result && typeof ev.result === 'object' ? ev.result : ev;
     const rawArgs = ev.args ?? ev.arguments ?? res.args;
@@ -621,6 +641,7 @@ export function extractLineObservations(line, fileState, fallbackTsMs) {
         argsPreview: pending?.argsPreview || formatArgsPreview(rawArgs, 160),
         rawError: isError ? rawError : '',
         timestamp,
+        stepKey,
         ...lineMeta,
       },
     ];
