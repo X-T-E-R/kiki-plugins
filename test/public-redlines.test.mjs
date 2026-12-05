@@ -347,3 +347,47 @@ test('unit: listRepoScanTargets includes optional release output archives when p
     await rm(tempReleaseDir, { recursive: true, force: true });
   }
 });
+
+test('unit: release ZIP members inherit exact verified IP allowlist only for matching plugin and path', async () => {
+  const verifiedIp = ['192', '168', '1', '8'].join('.');
+  const unverifiedIp = ['192', '168', '1', '99'].join('.');
+  const scanner = createRedlineScanner({
+    blockedHashes: new Set(),
+    verifiedIpExamples: new Map([['plugins/official/demo-plugin/README.md', new Set([verifiedIp])]]),
+  });
+
+  const matchingZip = await buildZipBuffer([
+    { name: 'demo-plugin/README.md', content: `Example device ${verifiedIp}:5555\n` },
+  ]);
+  assert.deepEqual(
+    await scanner.scanBuffer('dist/assets/demo-plugin-0.1.0.zip', matchingZip, { checkIps: true }),
+    [],
+  );
+
+  const unverifiedIpZip = await buildZipBuffer([
+    { name: 'demo-plugin/README.md', content: `Leaked host ${unverifiedIp}:5555\n` },
+  ]);
+  const unverifiedHits = await scanner.scanBuffer('dist/assets/demo-plugin-0.1.0.zip', unverifiedIpZip, { checkIps: true });
+  assert.ok(
+    unverifiedHits.some((msg) => msg.includes('dist/assets/demo-plugin-0.1.0.zip!/demo-plugin/README.md:1') && msg.includes('private LAN IP')),
+    `expected unverified IP in matching file to fail, got: ${JSON.stringify(unverifiedHits)}`,
+  );
+
+  const mismatchedPluginZip = await buildZipBuffer([
+    { name: 'demo-plugin/README.md', content: `Spoofed archive ${verifiedIp}:5555\n` },
+  ]);
+  const mismatchHits = await scanner.scanBuffer('dist/assets/other-plugin-0.1.0.zip', mismatchedPluginZip, { checkIps: true });
+  assert.ok(
+    mismatchHits.some((msg) => msg.includes('dist/assets/other-plugin-0.1.0.zip!/demo-plugin/README.md:1') && msg.includes('private LAN IP')),
+    `expected mismatched archive name to reject verified IP, got: ${JSON.stringify(mismatchHits)}`,
+  );
+
+  const wrongFileZip = await buildZipBuffer([
+    { name: 'demo-plugin/entry.mjs', content: `const host = "${verifiedIp}";\n` },
+  ]);
+  const wrongFileHits = await scanner.scanBuffer('dist/assets/demo-plugin-0.1.0.zip', wrongFileZip, { checkIps: true });
+  assert.ok(
+    wrongFileHits.some((msg) => msg.includes('dist/assets/demo-plugin-0.1.0.zip!/demo-plugin/entry.mjs:1') && msg.includes('private LAN IP')),
+    `expected non-allowlisted file inside matching archive to fail, got: ${JSON.stringify(wrongFileHits)}`,
+  );
+});

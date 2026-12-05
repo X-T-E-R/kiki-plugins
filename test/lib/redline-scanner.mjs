@@ -608,6 +608,17 @@ export function createRedlineScanner({
     return violations;
   }
 
+  function resolveAllowedIpsForArchiveMember(virtualPath, entryName, inheritedAllowedIps, depth) {
+    if (inheritedAllowedIps) return inheritedAllowedIps;
+    if (depth !== 0) return null;
+    const match = /^(?:dist\/assets|plugins\/cdn\/official\/[^/]+)\/([a-z0-9-]+)-\d+\.\d+\.\d+(?:-[0-9a-z.-]+)?\.zip$/i.exec(virtualPath);
+    if (!match) return null;
+    const pluginId = match[1];
+    const normalizedEntry = entryName.replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!normalizedEntry.startsWith(`${pluginId}/`)) return null;
+    return verifiedIpExamples.get(`plugins/official/${normalizedEntry}`) ?? null;
+  }
+
   async function scanArchiveEntries(virtualPath, entries, { checkIps, allowedIps, depth, budget }) {
     const violations = [];
     for (const entry of entries) {
@@ -615,9 +626,10 @@ export function createRedlineScanner({
       violations.push(...scanMetadataField(memberLabel, 'member path', entry.name, { checkIps, allowedIps }));
       violations.push(...scanMetadataField(memberLabel, 'symlink target', entry.linkname, { checkIps, allowedIps }));
       if (entry.data.length > 0) {
+        const memberAllowedIps = resolveAllowedIpsForArchiveMember(virtualPath, entry.name, allowedIps, depth);
         const inner = await scanBuffer(memberLabel, entry.data, {
           checkIps,
-          allowedIps,
+          allowedIps: memberAllowedIps,
           depth: depth + 1,
           budget,
         });
