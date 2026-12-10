@@ -60,7 +60,7 @@ KIKI_HOST_REPO=../kiki KIKI_CATALOG_URL=https://x-t-e-r.github.io/kiki-plugins/m
   ../kiki/node_modules/.bin/tsx --tsconfig ../kiki/tsconfig.json test/host.integration.mts --all
 ```
 
-The harness checks ZIP checksums, preview/install, enablement, and loaded contributions for the selected public catalog entries. It creates its own Kiki home and temporary files under `.tmp/host-proof`, uses no OAuth or paid generation, and leaves external engines uninstalled.
+The harness checks ZIP checksums, preview/install, and enablement. It reports a contribution as loaded only after probing it; entries without a contribution probe report `not_tested`. It creates its own Kiki home and temporary files under `.tmp/host-proof`, uses no OAuth or paid generation, and leaves external engines uninstalled.
 
 Office's real document-engine tests require `OFFICECLI_TEST_BINARY` pointing to the pinned executable. Without it, those three tests are explicitly skipped; manifest, consent, path, and package-safety tests still run. Optional Python extraction tests use `NB_EXTRACT_TEST_PYTHON`. Neither dependency is silently installed.
 
@@ -73,7 +73,7 @@ Office's real document-engine tests require `OFFICECLI_TEST_BINARY` pointing to 
 - `plugins/<id>/`: additional source packages that are not listed in the public marketplace.
 - `plugins/marketplace.json`: descriptions and author-hosted external entries.
 - `scripts/`: packaging, validation, development server, and release tooling.
-- `vendor/kiki-plugin-sdk-0.1.1-host-5c649def1.tgz`: compiled SDK artifact selected by `sdk.lock.json`; older artifacts remain intact. CI recompiles the fixed Kiki ref and compares its public exports and compiled files.
+- `vendor/kiki-plugin-sdk-0.1.1-host-8f80e92de.tgz`: compiled SDK artifact selected by `sdk.lock.json`; older artifacts remain intact. CI recompiles the fixed Kiki ref and compares its public exports and compiled files.
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) to change packages or propose third-party entries, and [RELEASING.md](RELEASING.md) to publish or recover a deployment.
 

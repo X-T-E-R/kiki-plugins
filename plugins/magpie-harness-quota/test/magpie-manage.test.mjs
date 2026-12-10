@@ -784,7 +784,7 @@ test('supports actionable model, routing group, plugin, daemon, and autostart ma
   assert.equal(autostartOn.enabled, true);
 });
 
-test('stageLiveCompatPlugin refuses to overwrite existing non-empty custom directories (preserving existing files) and executes magpie_manage over pinned 0.4.3 hostRunner RPC', async (t) => {
+test('stageLiveCompatPlugin refuses to overwrite existing non-empty custom directories (preserving existing files) and executes magpie_manage over the pinned hostRunner RPC', async (t) => {
   const runnerPath = path.resolve(process.env.KIKI_HOST_RUNNER ?? path.resolve(import.meta.dirname, '../../../.tmp/hostRunner.mjs'));
   const dir = await mkdtemp(path.join(os.tmpdir(), 'magpie-live-compat-'));
   try {
@@ -800,15 +800,15 @@ test('stageLiveCompatPlugin refuses to overwrite existing non-empty custom direc
     );
     assert.equal(await readFile(sentinelFile, 'utf8'), 'precious-user-data-do-not-delete\n');
 
-    // 2. Staging into a fresh (non-existent) directory succeeds and runs cleanly on Kiki 0.4.3 hostRunner
+    // 2. Staging into a fresh (non-existent) directory succeeds and runs cleanly on the pinned hostRunner
     const compatOutDir = path.join(dir, 'magpie-harness-quota-compat');
     const staged = await stageLiveCompatPlugin({ outputDir: compatOutDir });
     assert.equal(staged.pluginId, 'magpie-harness-quota');
-    assert.equal(staged.version, '0.1.5');
+    assert.equal(staged.version, '0.1.6');
 
     const hasRunner = await access(runnerPath).then(() => true, () => false);
     if (!hasRunner) {
-      t.diagnostic('Pinned 0.4.3 hostRunner not present in standalone plugin directory; RPC part skipped.');
+      t.diagnostic('Pinned hostRunner not present in standalone plugin directory; RPC part skipped.');
       return;
     }
 
@@ -854,7 +854,7 @@ test('stageLiveCompatPlugin refuses to overwrite existing non-empty custom direc
 
     try {
       const rpcResponse = await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('0.4.3 compat hostRunner RPC timed out')), 10_000);
+        const timer = setTimeout(() => reject(new Error('Compatibility entrypoint hostRunner RPC timed out')), 10_000);
         incoming.on('line', (line) => {
           const msg = JSON.parse(line);
           if (msg.method === 'register') {
@@ -1087,6 +1087,7 @@ test('stageLiveCompatPlugin recycles only directories that already carry its mar
     assert.equal(restaged.outputDir, markedDefault);
     await assert.rejects(() => readFile(staleDefault, 'utf8'));
     const compatManifest = JSON.parse(await readFile(path.join(markedDefault, 'kimi.plugin.json'), 'utf8'));
+    assert.equal(compatManifest['x-kiki'].engines.kiki, '>=0.4.3');
     assert.equal(compatManifest['x-kiki'].harnessQuotaSources, undefined);
     assert.equal(compatManifest['x-kiki'].harnessAccountSources, undefined);
     assert.equal(compatManifest['x-kiki'].permissions.secrets, true);

@@ -1,4 +1,4 @@
-# Magpie Harness Quota (`magpie-harness-quota` `0.1.4`)
+# Magpie Harness Quota (`magpie-harness-quota`)
 
 Unified Magpie quota & structured management plugin for Kiki:
 
@@ -81,16 +81,16 @@ This plugin does not ship an OAuth client id or secret. Magpie's `accounts refre
 
 Do not pass either OAuth client value on a command line. While the saved access token is still valid, neither OAuth client settings nor CLI refresh are needed. If both OAuth client settings and `magpie` CLI are unavailable, only accounts whose tokens are expired come back `unknown`; accounts with a live token are still queried. Several sources keep their own readers, and refreshes stay single-flight.
 
-## Install (Task92 Host vs Current Kiki `0.4.3` Live Host)
+## Install
 
-On a Kiki Host build with `@kiki/plugin-sdk/harness-quota` (`x-kiki.harnessQuotaSources`):
+Install the full quota and account plugin on Kiki plugin engine `0.4.4` or later:
 
 ```sh
 /plugins install --trust ./plugins/magpie-harness-quota
 /plugins enable magpie-harness-quota
 ```
 
-On a current Kiki `0.4.3` Host before `x-kiki.harnessQuotaSources` and `x-kiki.harnessAccountSources` are promoted, stage the zero-duplicate single-source compatible slice into `.tmp/magpie-harness-quota-compat`. That slice omits both fields. Run it again to refresh that directory: a non-empty directory is replaced only when it already contains this plugin's `.kiki-live-compat-stage.json` marker. Any other non-empty directory, including the default path without that marker, is left unchanged.
+For engine `0.4.3`, stage the management-tool-only plugin in `.tmp/magpie-harness-quota-compat`. That slice omits both fields. Run it again to refresh that directory: a non-empty directory is replaced only when it already contains this plugin's `.kiki-live-compat-stage.json` marker. Any other non-empty directory, including the default path without that marker, is left unchanged.
 
 ```sh
 node ./plugins/magpie-harness-quota/scripts/stage-live-compat.mjs

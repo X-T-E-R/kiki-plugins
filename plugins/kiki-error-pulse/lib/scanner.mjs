@@ -142,6 +142,7 @@ export class ErrorPulseService {
     this.intervalTimer = null;
     this.currentAbortController = null;
     this.inFlightPromise = null;
+    this.lastScanFailure = null;
     this.cachedIndex = null;
     this.cachedIndexPath = '';
     this.sessionWorkspaceCache = new Map();
@@ -181,15 +182,11 @@ export class ErrorPulseService {
 
       this.startupTimer = setTimeout(() => {
         this.startupTimer = null;
-        if (!this.active) return;
-        void this.scanIncremental({ reason: 'startup', context: this.appContext }).catch(() => {});
+        void this.#autoScan('startup');
       }, startupDelayMs);
       this.startupTimer.unref?.();
 
-      this.intervalTimer = setInterval(() => {
-        if (!this.active) return;
-        void this.scanIncremental({ reason: 'interval', context: this.appContext }).catch(() => {});
-      }, intervalMs);
+      this.intervalTimer = setInterval(() => void this.#autoScan('interval'), intervalMs);
       this.intervalTimer.unref?.();
     }
 
@@ -200,6 +197,17 @@ export class ErrorPulseService {
       scanIntervalMinutes: settings.scanIntervalMinutes,
       maxScanMegabytesPerTick: settings.maxScanMegabytesPerTick,
     };
+  }
+
+  async #autoScan(reason) {
+    if (!this.active) return;
+    try {
+      await this.scanIncremental({ reason });
+    } catch (error) {
+      if (error.name !== 'AbortError') {
+        this.lastScanFailure = { at: this.now(), stage: error.code === 'INDEX_COMMIT_FAILED' ? 'index_commit' : 'scan' };
+      }
+    }
   }
 
   async deactivate() {
@@ -216,7 +224,7 @@ export class ErrorPulseService {
       this.currentAbortController.abort();
     }
     if (this.inFlightPromise) {
-      await this.inFlightPromise.catch(() => {});
+      await Promise.allSettled([this.inFlightPromise]);
     }
   }
 
@@ -847,8 +855,13 @@ export class ErrorPulseService {
 
     // Persist atomically when new bytes/deletions occurred, on explicit scan_now, or on initial index creation.
     if (filesScanned > 0 || prunedFiles > 0 || reason === 'scan_now' || !indexExisted) {
-      await writeIndexAtomic(paths.indexPath, index, finishedNowMs, { protectedFileKeys: newlyScannedKeys });
+      try {
+        await writeIndexAtomic(paths.indexPath, index, finishedNowMs, { protectedFileKeys: newlyScannedKeys });
+      } catch (cause) {
+        throw Object.assign(new Error('Could not save the Error Pulse index.', { cause }), { code: 'INDEX_COMMIT_FAILED' });
+      }
     }
+    this.lastScanFailure = null;
     this.cachedIndex = index;
     this.cachedIndexPath = paths.indexPath;
 
@@ -899,7 +912,7 @@ export class ErrorPulseService {
     }
 
     const loaded = await this.loadIndex(context);
-    return queryIndexReport(
+    const report = queryIndexReport(
       loaded.index,
       {
         action,
@@ -911,6 +924,7 @@ export class ErrorPulseService {
       },
       this.now(),
     );
+    return { ...report, lastScanFailure: this.lastScanFailure };
   }
 
   async handlePanel(action, args = {}, context = {}) {

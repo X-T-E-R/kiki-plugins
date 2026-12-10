@@ -1389,6 +1389,10 @@ h2 {
   }
 
   function describeScanStatus(report) {
+    if (report?.lastScanFailure) {
+      const { at, stage } = report.lastScanFailure;
+      return { label: stage === 'index_commit' ? '索引保存失败' : '扫描失败', tone: 'danger', tooltip: `${fmtTimeAgo(at)} · 点击「增量刷新」重试` };
+    }
     const scan = report?.lastScan;
     if (!report?.indexed || !scan) {
       return { label: '待建立索引', tone: 'warn', tooltip: '点击「增量刷新」扫描近期会话日志' };

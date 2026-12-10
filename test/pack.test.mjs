@@ -53,11 +53,13 @@ test('deterministic ZIPs, complete digest/icon contract, metadata reuse and immu
  }finally{await rm(dir,{recursive:true,force:true});}
 });
 test('change mapping includes unified media for every donor and metadata builds no ZIP',()=>{
- const ids=['kiki-writing','kiki-extract','kiki-media','kiki-office','kiki-notion'];
- assert.deepEqual(changedPackages(['plugins/official/media-runtime/runtime.mjs'],ids).packages,['kiki-media']);
- assert.deepEqual(changedPackages(['plugins/marketplace.json'],ids),{packages:[],metadataOnly:true});
- for(const vendor of ['openai','google','ark','xai','minimax','stepfun','novita','agnes','newapi','comfyui']) assert.deepEqual(changedPackages([`plugins/official/kiki-media-${vendor}/src/adapters.mjs`],ids).packages,['kiki-media']);
- assert.equal(changedPackages(['sdk.lock.json'],ids).packages.length,5);
+ const packages=['kiki-writing','kiki-extract','kiki-media','kiki-office','kiki-notion'].map(id=>({id,source:`./official/${id}`}));
+ packages.push({id:'kiki-error-pulse',source:'./kiki-error-pulse'});
+ assert.deepEqual(changedPackages(['plugins/kiki-error-pulse/lib/scanner.mjs'],packages).packages,['kiki-error-pulse']);
+ assert.deepEqual(changedPackages(['plugins/official/media-runtime/runtime.mjs'],packages).packages,['kiki-media']);
+ assert.deepEqual(changedPackages(['plugins/marketplace.json'],packages),{packages:[],metadataOnly:true});
+ for(const vendor of ['openai','google','ark','xai','minimax','stepfun','novita','agnes','newapi','comfyui']) assert.deepEqual(changedPackages([`plugins/official/kiki-media-${vendor}/src/adapters.mjs`],packages).packages,['kiki-media']);
+ assert.equal(changedPackages(['sdk.lock.json'],packages).packages.length,packages.length);
 });
 test('dev catalog digest matches exactly served immutable bytes and hides dotfiles',async()=>{
  const dir=await mkdtemp(resolve('.tmp/dev-test-'));
@@ -193,7 +195,7 @@ test('packs a non-catalog OAuth plugin as a standalone install ZIP', async () =>
 test('packs magpie-harness-quota and model-dispatch-advisor cleanly without leaking tests or scripts', async () => {
   const outDir = await mkdtemp(resolve('.tmp/local-dispatch-pack-'));
   try {
-    for (const [id, version] of [['magpie-harness-quota', '0.1.5'], ['model-dispatch-advisor', '0.1.2']]) {
+    for (const [id, version] of [['magpie-harness-quota', '0.1.6'], ['model-dispatch-advisor', '0.1.2']]) {
       const zipFile = await packLocalPlugin({ id, outDir });
       assert.equal(zipFile, join(outDir, `${id}-${version}.zip`));
       const names = await new Promise((resolveEntries, reject) => {

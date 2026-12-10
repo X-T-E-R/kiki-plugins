@@ -1,17 +1,10 @@
 import assert from 'node:assert/strict';
 import { validRange } from 'semver';
-import { z } from 'zod';
 import { sessionSourceDefinitionSchema } from '@kiki/plugin-sdk/session-import';
-import { mediaKindSchema, mediaProviderDefinitionSchema as sdkMediaProviderDefinitionSchema } from '@kiki/plugin-sdk/media';
+import { mediaProviderDefinitionSchema } from '@kiki/plugin-sdk/media';
 import { pluginImAdapterDefinitionSchema } from '@kiki/plugin-sdk/im';
 import { harnessAccountSourceDefinitionSchema } from '@kiki/plugin-sdk/harness-account';
-
-const sdkHarnessQuota = await import('@kiki/plugin-sdk/harness-quota').catch(() => undefined);
-const mediaProviderDefinitionSchema = mediaKindSchema.safeParse('3d').success
-  ? sdkMediaProviderDefinitionSchema
-  : sdkMediaProviderDefinitionSchema.extend({
-    kinds: z.array(z.union([mediaKindSchema, z.literal('3d')])).min(1),
-  });
+import { harnessQuotaSourceDefinitionSchema } from '@kiki/plugin-sdk/harness-quota';
 
 const contributions = [
   { field: 'tools', method: 'registerTool', key: 'name' },
@@ -19,7 +12,7 @@ const contributions = [
   { field: 'mediaProviders', method: 'registerMediaProvider', key: 'id', schema: mediaProviderDefinitionSchema },
   { field: 'imAdapters', method: 'registerImAdapter', key: 'id', schema: pluginImAdapterDefinitionSchema },
   { field: 'harnessAccountSources', method: 'registerHarnessAccountSource', key: 'id', schema: harnessAccountSourceDefinitionSchema },
-  { field: 'harnessQuotaSources', method: 'registerHarnessQuotaSource', key: 'id', schema: sdkHarnessQuota?.harnessQuotaSourceDefinitionSchema },
+  { field: 'harnessQuotaSources', method: 'registerHarnessQuotaSource', key: 'id', schema: harnessQuotaSourceDefinitionSchema },
 ];
 
 const adapterMethods = {
@@ -91,7 +84,7 @@ export async function validateRegistration(manifest, register) {
     if (extension[spec.field] !== undefined) assert.ok(extension.entry, `${spec.field} requires x-kiki.entry`);
     const definitions = new Map();
     for (const definition of declared) {
-      spec.schema?.parse(definition);
+      if (spec.field !== 'tools') spec.schema.parse(definition);
       const id = definition[spec.key];
       assert.equal(typeof id, 'string', `${spec.field} needs ${spec.key}`);
       assert.ok(!definitions.has(id), `Duplicate declared ${spec.field}: ${id}`);
@@ -102,7 +95,7 @@ export async function validateRegistration(manifest, register) {
   if (extension.entry === undefined) return;
   assert.equal(typeof register, 'function', `${manifest.name} entry needs register()`);
   const api = Object.fromEntries(states.map(state => [state.method, (definition, adapter) => {
-    state.schema?.parse(definition);
+    if (state.field !== 'tools') state.schema.parse(definition);
     const id = definition[state.key];
     assert.ok(state.definitions.has(id), `Undeclared ${state.field}: ${id}`);
     assert.ok(!state.registered.has(id), `Duplicate registered ${state.field}: ${id}`);

@@ -5,6 +5,7 @@ import os from 'node:os';
 import { resolve, join, dirname, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { channel } from 'node:diagnostics_channel';
 import { mobileMcpCommand } from '../lib/launch-mobile-mcp.mjs';
 import { definitions } from '../lib/definitions.mjs';
 import { adbArguments, execAdb, runAdb } from '../lib/adb.mjs';
@@ -947,7 +948,7 @@ test('screen.tap, screen.swipe and locator.tap default to humanized gesture traj
   assert.equal(rawSwipes.at(-1).direction, 'down');
 });
 
-test('P0-5: execAdb resolves in <200ms even when a child spawns a long-lived grandchild inheriting stdout/stderr', async () => {
+test('P0-5: execAdb drains inherited pipes within 200ms of child exit', async () => {
   // Spawn a child node process that spawns a detached background grandchild inheriting stdio pipes,
   // prints the grandchild PID on stdout, and immediately exits.
   const childScript = [
@@ -958,13 +959,16 @@ test('P0-5: execAdb resolves in <200ms even when a child spawns a long-lived gra
     "process.stderr.write('warn-line\\n');",
   ].join(' ');
 
-  const t0 = performance.now();
+  let exitedAt;
+  const spawns = channel('child_process');
+  const watchExit = ({ process: child }) => child.once('exit', () => { exitedAt = performance.now(); });
+  spawns.subscribe(watchExit);
   const { stdout, stderr } = await execAdb(process.execPath, ['-e', childScript], {
     timeout: 5_000,
     drainGraceMs: 40,
     skipStartServer: true,
-  });
-  const elapsedMs = performance.now() - t0;
+  }).finally(() => spawns.unsubscribe(watchExit));
+  const elapsedMs = performance.now() - exitedAt;
 
   const pidMatch = stdout.match(/PID:(\d+)/);
   assert.ok(pidMatch, `expected grandchild PID in stdout, got: ${JSON.stringify(stdout)}`);

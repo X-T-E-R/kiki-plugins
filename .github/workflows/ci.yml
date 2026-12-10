@@ -58,7 +58,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: X-T-E-R/kiki
-          ref: 5c649def1c15c2f4ebb70b1160d3277763e0fcfb
+          ref: 8f80e92de5164a89d9c502a2af0ed7237732e815
           path: .tmp/sdk-upstream
           sparse-checkout: |
             packages/plugin-sdk

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { readFile, readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 export async function resolveLocalPlugin(id, pluginsRoot = resolve('plugins')) {
@@ -20,4 +21,14 @@ export async function resolveLocalPlugin(id, pluginsRoot = resolve('plugins')) {
   assert.ok(matches.length > 0, `No local package selected: ${id}`);
   assert.equal(matches.length, 1, `Ambiguous local package: ${id}`);
   return matches[0];
+}
+
+export async function listLocalPlugins(catalog, pluginsRoot = resolve('plugins')) {
+  const packages = catalog.plugins.filter(p => p.source.startsWith('./official/'));
+  for (const entry of await readdir(pluginsRoot, { withFileTypes: true })) {
+    if (entry.isDirectory() && entry.name !== 'official' && existsSync(resolve(pluginsRoot, entry.name, 'kimi.plugin.json'))) {
+      packages.push(await resolveLocalPlugin(entry.name, pluginsRoot));
+    }
+  }
+  return packages;
 }

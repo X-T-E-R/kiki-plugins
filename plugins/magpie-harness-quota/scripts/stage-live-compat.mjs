@@ -87,7 +87,7 @@ export async function stageLiveCompatPlugin({ outputDir, compatStageDir } = {}) 
   } = manifestRaw['x-kiki'] ?? {};
   const compatManifest = {
     ...manifestRaw,
-    'x-kiki': compatXKiki,
+    'x-kiki': { ...compatXKiki, engines: { ...compatXKiki.engines, kiki: '>=0.4.3' } },
   };
 
   await writeFile(path.join(targetDir, 'kimi.plugin.json'), `${JSON.stringify(compatManifest, null, 2)}\n`, 'utf8');

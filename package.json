@@ -17,7 +17,7 @@
     "dev": "node scripts/dev-plugin-marketplace-server.mjs"
   },
   "devDependencies": {
-    "@kiki/plugin-sdk": "file:vendor/kiki-plugin-sdk-0.1.1-host-5c649def1.tgz",
+    "@kiki/plugin-sdk": "file:vendor/kiki-plugin-sdk-0.1.1-host-8f80e92de.tgz",
     "@types/node": "22.15.3",
     "esbuild": "0.25.12",
     "iconv-lite": "0.7.3",

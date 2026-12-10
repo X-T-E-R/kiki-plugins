@@ -1,10 +1,10 @@
 {
   "repository": "https://github.com/X-T-E-R/kiki",
-  "ref": "5c649def1c15c2f4ebb70b1160d3277763e0fcfb",
+  "ref": "8f80e92de5164a89d9c502a2af0ed7237732e815",
   "package": "@kiki/plugin-sdk",
   "version": "0.1.1",
-  "artifact": "vendor/kiki-plugin-sdk-0.1.1-host-5c649def1.tgz",
-  "sha256": "a27082123c6c39faa8dccbb98a77258895f4bfd221039f4b9ad72382e2dd9a57",
-  "hostRunnerSha256": "d80e9dfb8428410850d60b779370d2b45c220f183b8aa3f849e45f0f78e45af0",
-  "pluginEngineVersion": "0.4.3"
+  "artifact": "vendor/kiki-plugin-sdk-0.1.1-host-8f80e92de.tgz",
+  "sha256": "6e2e41644b0cd20190ab168ae05fdc11981ac20d7596d5d1c411a926e9be4491",
+  "hostRunnerSha256": "dda80946c53c86bf409c37c79963bedb824afe7859ca64e14729f0d7e5cb50e6",
+  "pluginEngineVersion": "0.4.4"
 }
