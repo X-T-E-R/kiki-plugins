@@ -120,42 +120,61 @@ export const UU_HTTP_ROUTES = [
 export function createUuSlotHandlers(previewService, { pluginId = KIKI_UU_REMOTE_PLUGIN_ID } = {}) {
   return {
     async 'E5:prompt-context'(payload = {}, context = {}) {
-      try {
-        const mergedCtx = { ...context, settings: context?.settings ?? payload?.settings ?? {} };
-        const state = typeof previewService.peekState === 'function'
-          ? await previewService.peekState({ maxAgeMs: 15_000, waitBudgetMs: 200 }, mergedCtx)
-          : await previewService.listState({ includeDevices: false }, mergedCtx);
-        if (!Array.isArray(state.sessions) || state.sessions.length === 0) {
+      const mergedCtx = { ...context, settings: context?.settings ?? payload?.settings ?? {} };
+      const state = typeof previewService.peekState === 'function'
+        ? await previewService.peekState({ maxAgeMs: 15_000, waitBudgetMs: 200, throwOnError: true }, mergedCtx)
+        : await previewService.listState({ includeDevices: false }, mergedCtx);
+      if (state?.ok === false || state?.topologyError) {
+        throw new Error(state?.topologyError || state?.error || 'UU Remote session probe failed');
+      }
+      const sessions = Array.isArray(state?.sessions) ? state.sessions : [];
+      if (sessions.length === 0) {
+        return { sections: [] };
+      }
+      const toolContext = payload?.toolContext ?? context?.toolContext;
+      if (toolContext === 'cold') {
+        const takeoverSessions = sessions.filter((s) => Boolean(s?.takeoverActive));
+        if (takeoverSessions.length === 0) {
           return { sections: [] };
         }
-        const summary = state.sessions
-          .map((s) => {
-            const w = s.contentRect?.width || s.canvasBounds.width;
-            const h = s.contentRect?.height || s.canvasBounds.height;
-            const flags = [
-              s.transport || (s.provider === 'pve-qmp' ? 'pve-qmp' : null),
-              s.state,
-              `${w}x${h}`,
-              s.takeoverActive ? 'takeover=human' : null,
-              state.selectedSessionId === s.id ? 'selected' : null,
-            ]
-              .filter(Boolean)
-              .join(', ');
-            return `${s.label} (id=${s.id}, ${flags})`;
-          })
+        const targets = takeoverSessions
+          .map((s) => `${s.label} (id=${s.id}, takeover=human)`)
           .join('; ');
         return {
           sections: [
             {
               id: 'uu-remote-sessions',
               title: 'UU Remote sessions',
-              content: `Remote desktop sessions (${state.sessions.length}): ${summary}. Registered on kiki.cua.provider.v1 bus and controllable via plugin__kiki_uu_remote__uu_control or the UU Remote workspace tab.`,
+              content: `Human Takeover is ACTIVE on ${targets} (plugin__kiki_uu_remote__uu_control will pause until released).`,
             },
           ],
         };
-      } catch {
-        return { sections: [] };
       }
+      const summary = sessions
+        .map((s) => {
+          const w = s.contentRect?.width || s.canvasBounds.width;
+          const h = s.contentRect?.height || s.canvasBounds.height;
+          const flags = [
+            s.transport || (s.provider === 'pve-qmp' ? 'pve-qmp' : null),
+            s.state,
+            `${w}x${h}`,
+            s.takeoverActive ? 'takeover=human' : null,
+            state.selectedSessionId === s.id ? 'selected' : null,
+          ]
+            .filter(Boolean)
+            .join(', ');
+          return `${s.label} (id=${s.id}, ${flags})`;
+        })
+        .join('; ');
+      return {
+        sections: [
+          {
+            id: 'uu-remote-sessions',
+            title: 'UU Remote sessions',
+            content: `Remote desktop sessions (${sessions.length}): ${summary}. Registered on kiki.cua.provider.v1 bus and controllable via plugin__kiki_uu_remote__uu_control or the UU Remote workspace tab.`,
+          },
+        ],
+      };
     },
 
     async 'E8:tool-pipeline'(payload = {}) {

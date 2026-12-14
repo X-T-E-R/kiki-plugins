@@ -249,3 +249,89 @@ test('E5 legacy host without toolContext and no remote or takeover still returns
     await rm(workDir, { recursive: true, force: true });
   }
 });
+
+test('E5 cold toolContext with remote provider online: suppresses remote inventory even during active takeover', async () => {
+  const workDir = await makeIsolatedTmpDir('e5-cold-remote-takeover');
+  const busDir = path.join(workDir, 'providers');
+  await mkdir(busDir, { recursive: true });
+  const providerServer = await startSingleTargetProvider({ busDir });
+  try {
+    const { service, slots } = await makeService({ workDir });
+    const coldPayload = { toolContext: 'cold' };
+
+    assert.deepEqual(await slots['E5:prompt-context'](coldPayload, {}), { sections: [] });
+
+    await service.executeTool('cua_targets', { action: 'takeover', targetId: 'local:primary', takeoverActive: true }, {});
+    const warned = await slots['E5:prompt-context'](coldPayload, {});
+    assert.equal(warned.sections.length, 1);
+    assert.match(warned.sections[0].content, /Selected target: local:primary/);
+    assert.match(warned.sections[0].content, /Human Takeover is ACTIVE on selected target/);
+    assert.doesNotMatch(warned.sections[0].content, /Remote CUA targets/);
+    assert.doesNotMatch(warned.sections[0].content, /uu:desk-remote/);
+
+    await service.handlePanelRequest('takeover', { targetId: 'local:primary', active: false }, {}, { fromHumanPanel: true });
+    assert.deepEqual(await slots['E5:prompt-context'](coldPayload, {}), { sections: [] });
+
+    await service.dispose();
+  } finally {
+    await providerServer.close();
+    await rm(workDir, { recursive: true, force: true });
+  }
+});
+
+test('E5 probe error propagates instead of returning authoritative empty sections', async () => {
+  const failingPeekSlots = createCuaSlotHandlers({
+    async peekTargets() {
+      throw new Error('display probe crashed');
+    },
+  });
+  await assert.rejects(
+    () => failingPeekSlots['E5:prompt-context']({ toolContext: 'active' }, {}),
+    /display probe crashed/,
+  );
+  await assert.rejects(
+    () => failingPeekSlots['E5:prompt-context']({ toolContext: 'cold' }, {}),
+    /display probe crashed/,
+  );
+
+  const failingCollectSlots = createCuaSlotHandlers({
+    async collectAllTargets() {
+      throw new Error('collectAllTargets failed');
+    },
+  });
+  await assert.rejects(
+    () => failingCollectSlots['E5:prompt-context']({}, {}),
+    /collectAllTargets failed/,
+  );
+
+  const workDir = await makeIsolatedTmpDir('e5-probe-error');
+  try {
+    const driver = createE5LocalDriver();
+    const origListMonitors = driver.listMonitors.bind(driver);
+    let failMonitors = true;
+    driver.listMonitors = async (...args) => {
+      if (failMonitors) throw new Error('win32 bridge unavailable');
+      return origListMonitors(...args);
+    };
+    const service = createCuaService({
+      localDriver: driver,
+      env: { KIKI_CUA_BUS_DIR: path.join(workDir, 'providers') },
+      dataDir: path.join(workDir, 'state'),
+    });
+    const slots = createCuaSlotHandlers(service);
+
+    await assert.rejects(
+      () => slots['E5:prompt-context']({ toolContext: 'active' }, {}),
+      /win32 bridge unavailable/,
+    );
+
+    failMonitors = false;
+    const recovered = await slots['E5:prompt-context']({ toolContext: 'active' }, {});
+    assert.equal(recovered.sections.length, 1);
+    assert.match(recovered.sections[0].content, /Selected target: local:primary/);
+
+    await service.dispose();
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
+  }
+});

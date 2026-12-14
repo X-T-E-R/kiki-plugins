@@ -155,10 +155,29 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
     return `${String(settings.executablePath ?? '')}|${String(settings.cliPath ?? '')}`;
   }
 
+  function overlayLiveTakeover(snapshot) {
+    if (!snapshot || !Array.isArray(snapshot.sessions) || typeof uuService?.getTakeoverEntry !== 'function') {
+      return snapshot;
+    }
+    return {
+      ...snapshot,
+      sessions: snapshot.sessions.map((s) => {
+        const tk = uuService.getTakeoverEntry(s.id);
+        return {
+          ...s,
+          takeoverActive: Boolean(tk?.active),
+          controlledBy: tk?.active ? (tk.controlledBy || 'human') : 'agent',
+          takeoverReason: tk?.active ? tk.reason : undefined,
+        };
+      }),
+    };
+  }
+
   function raceTimeout(promise, ms, message) {
     let timer;
+    const timeoutError = Object.assign(new Error(message), { code: 'PEEK_WAIT_BUDGET_ELAPSED' });
     const deadline = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(message)), ms);
+      timer = setTimeout(() => reject(timeoutError), ms);
       timer.unref?.();
     });
     return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
@@ -183,8 +202,11 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
             sessions: Array.isArray(sessionSummary.sessions) ? sessionSummary.sessions : [],
             offscreenCount: Number(sessionSummary.offscreenCount) || 0,
             pairedDevices: [],
+            ...(sessionSummary.topologyError ? { topologyError: sessionSummary.topologyError } : {}),
           };
-          cachedPeekState = { key, at: nowFn(), value: snapshot };
+          if (!sessionSummary.topologyError) {
+            cachedPeekState = { key, at: nowFn(), value: snapshot };
+          }
           return snapshot;
         })
         .finally(() => {
@@ -197,24 +219,32 @@ export function createUuPreviewService({ uuService, ensureProviderBus = async ()
   }
 
   async function peekState(
-    { maxAgeMs = PEEK_DEFAULT_MAX_AGE_MS, waitBudgetMs = PEEK_DEFAULT_WAIT_BUDGET_MS } = {},
+    { maxAgeMs = PEEK_DEFAULT_MAX_AGE_MS, waitBudgetMs = PEEK_DEFAULT_WAIT_BUDGET_MS, throwOnError = false } = {},
     context = {},
   ) {
     const key = peekCacheKey(context);
     const hasCached = cachedPeekState.value !== null && cachedPeekState.key === key;
     if (hasCached && nowFn() - cachedPeekState.at < maxAgeMs) {
-      return cachedPeekState.value;
+      return overlayLiveTakeover(cachedPeekState.value);
     }
     const flight = triggerBackgroundPeekRefresh(context);
     if (hasCached || waitBudgetMs <= 0) {
-      return hasCached ? cachedPeekState.value : emptyPeekSnapshot();
+      return hasCached ? overlayLiveTakeover(cachedPeekState.value) : emptyPeekSnapshot();
     }
     try {
-      return await raceTimeout(flight, waitBudgetMs, 'uu-remote peek budget elapsed');
-    } catch {
-      return cachedPeekState.key === key && cachedPeekState.value !== null
-        ? cachedPeekState.value
-        : emptyPeekSnapshot();
+      const fresh = await raceTimeout(flight, waitBudgetMs, 'uu-remote peek budget elapsed');
+      if (throwOnError && fresh?.topologyError) {
+        throw new Error(fresh.topologyError);
+      }
+      return overlayLiveTakeover(fresh);
+    } catch (error) {
+      if (cachedPeekState.key === key && cachedPeekState.value !== null) {
+        return overlayLiveTakeover(cachedPeekState.value);
+      }
+      if (throwOnError && error?.code !== 'PEEK_WAIT_BUDGET_ELAPSED') {
+        throw error;
+      }
+      return emptyPeekSnapshot();
     }
   }
 

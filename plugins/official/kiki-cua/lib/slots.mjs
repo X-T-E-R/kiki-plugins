@@ -108,41 +108,37 @@ export const CUA_HTTP_ROUTES = [
 export function createCuaSlotHandlers(cuaService, { pluginId = KIKI_CUA_PLUGIN_ID } = {}) {
   return {
     async 'E5:prompt-context'(payload = {}, context = {}) {
-      try {
-        const inv = typeof cuaService.peekTargets === 'function'
-          ? await cuaService.peekTargets({ context, maxAgeMs: 15_000, waitBudgetMs: 200 })
-          : await cuaService.collectAllTargets({ context, fast: true });
-        const toolContext = payload?.toolContext;
-        const remote = inv.targets.filter((t) => t.providerId !== 'local' && t.online !== false);
-        const active = inv.targets.find((t) => t.id === inv.selectedTargetId);
-        const parts = [`Selected target: ${inv.selectedTargetId}`];
-        if (active?.takeoverActive) {
-          parts.push('Human Takeover is ACTIVE on selected target (plugin__kiki_cua__cua_act will pause until released)');
-        }
-        if (toolContext === 'cold') {
-          if (!active?.takeoverActive) {
-            return { sections: [] };
-          }
-        } else {
-          if (toolContext !== 'active' && remote.length === 0 && !active?.takeoverActive) {
-            return { sections: [] };
-          }
-          if (remote.length > 0) {
-            parts.push(`Remote CUA targets (${remote.length}): ${remote.map((t) => `${t.id} (${t.label}, ${t.dimensions?.width}x${t.dimensions?.height})`).join('; ')}`);
-          }
-        }
-        return {
-          sections: [
-            {
-              id: 'cua-targets-context',
-              title: 'Computer Use targets',
-              content: parts.join('. ') + '.',
-            },
-          ],
-        };
-      } catch {
-        return { sections: [] };
+      const inv = typeof cuaService.peekTargets === 'function'
+        ? await cuaService.peekTargets({ context, maxAgeMs: 15_000, waitBudgetMs: 200, throwOnError: true })
+        : await cuaService.collectAllTargets({ context, fast: true });
+      const toolContext = payload?.toolContext ?? context?.toolContext;
+      const remote = inv.targets.filter((t) => t.providerId !== 'local' && t.online !== false);
+      const active = inv.targets.find((t) => t.id === inv.selectedTargetId);
+      const parts = [`Selected target: ${inv.selectedTargetId}`];
+      if (active?.takeoverActive) {
+        parts.push('Human Takeover is ACTIVE on selected target (plugin__kiki_cua__cua_act will pause until released)');
       }
+      if (toolContext === 'cold') {
+        if (!active?.takeoverActive) {
+          return { sections: [] };
+        }
+      } else {
+        if (toolContext !== 'active' && remote.length === 0 && !active?.takeoverActive) {
+          return { sections: [] };
+        }
+        if (remote.length > 0) {
+          parts.push(`Remote CUA targets (${remote.length}): ${remote.map((t) => `${t.id} (${t.label}, ${t.dimensions?.width}x${t.dimensions?.height})`).join('; ')}`);
+        }
+      }
+      return {
+        sections: [
+          {
+            id: 'cua-targets-context',
+            title: 'Computer Use targets',
+            content: parts.join('. ') + '.',
+          },
+        ],
+      };
     },
 
     async 'E8:tool-pipeline'(payload = {}) {

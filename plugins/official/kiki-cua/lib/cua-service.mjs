@@ -188,8 +188,9 @@ export function createCuaService({
 
   function raceTimeout(promise, ms, message) {
     let timer;
+    const timeoutError = Object.assign(new Error(message), { code: 'PEEK_WAIT_BUDGET_ELAPSED' });
     const deadline = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(message)), ms);
+      timer = setTimeout(() => reject(timeoutError), ms);
       timer.unref?.();
     });
     return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
@@ -218,7 +219,7 @@ export function createCuaService({
     return targetRefreshFlight;
   }
 
-  async function peekTargets({ context = null, maxAgeMs = 15_000, waitBudgetMs = 200 } = {}) {
+  async function peekTargets({ context = null, maxAgeMs = 15_000, waitBudgetMs = 200, throwOnError = false } = {}) {
     await ensureSelectionLoaded(context);
     const hasCached = fastSummaryCache.value !== null;
     if (hasCached && Date.now() - fastSummaryCache.at < maxAgeMs) {
@@ -231,8 +232,14 @@ export function createCuaService({
     try {
       const fresh = await raceTimeout(flight, waitBudgetMs, 'cua peekTargets wait budget elapsed');
       return overlayLiveLedger(fresh);
-    } catch {
-      return fastSummaryCache.value ? overlayLiveLedger(fastSummaryCache.value) : emptyTargetsSnapshot(context);
+    } catch (error) {
+      if (fastSummaryCache.value) {
+        return overlayLiveLedger(fastSummaryCache.value);
+      }
+      if (throwOnError && error?.code !== 'PEEK_WAIT_BUDGET_ELAPSED') {
+        throw error;
+      }
+      return emptyTargetsSnapshot(context);
     }
   }
 

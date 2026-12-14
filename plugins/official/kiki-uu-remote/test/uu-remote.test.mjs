@@ -301,7 +301,7 @@ test('manifest, sync-manifest --check, validateRegistration, packageFiles, and r
 
   const manifest = JSON.parse(await readFile(path.join(PLUGIN_ROOT, 'kimi.plugin.json'), 'utf8'));
   assert.equal(manifest.name, 'kiki-uu-remote');
-  assert.equal(manifest.version, '0.4.4');
+  assert.equal(manifest.version, '0.4.5');
   assert.equal(entryModule.__FAST_PANEL_BOOT_V2__, true);
   assert.equal(manifest.license, 'MIT');
   assert.equal(manifest['x-kiki'].activation, 'app');
@@ -5635,4 +5635,104 @@ test('v0.4.3 P2: CUA provider bridge returns 400 JSON on malformed URL and clean
   });
   assert.equal(healthRes.status, 200);
   assert.equal((await healthRes.json()).ok, true);
+});
+
+test('E5 cold toolContext: suppresses routine session inventory, preserves minimal takeover alert, and withdraws on release', async (t) => {
+  const dir = await makeTempDir(t, 'uu-e5-cold-');
+  const { driver } = createMockDriverFixture();
+  const uuService = createUuRemoteService({ systemDriver: driver, stateDir: dir });
+  const previewService = createUuPreviewService({ uuService });
+  t.after(() => previewService.dispose());
+  const slots = createUuSlotHandlers(previewService);
+
+  assert.deepEqual(await slots['E5:prompt-context']({ toolContext: 'cold' }, {}), { sections: [] });
+
+  await uuService.manageSessions({ action: 'select', sessionId: 'uu:24780555' }, {});
+  assert.deepEqual(await slots['E5:prompt-context']({ toolContext: 'cold' }, {}), { sections: [] });
+
+  await uuService.setTakeover({ sessionId: 'uu:24780134', active: true, source: 'panel', reason: 'Manual review' }, {});
+  const warned = await slots['E5:prompt-context']({ toolContext: 'cold' }, {});
+  assert.equal(warned.sections.length, 1);
+  assert.equal(warned.sections[0].id, 'uu-remote-sessions');
+  assert.equal(warned.sections[0].title, 'UU Remote sessions');
+  assert.match(warned.sections[0].content, /Human Takeover is ACTIVE on Remote Mac Studio \(id=uu:24780134, takeover=human\)/);
+  assert.doesNotMatch(warned.sections[0].content, /uu:24780555/);
+  assert.doesNotMatch(warned.sections[0].content, /640x400|1280x710/);
+  assert.doesNotMatch(warned.sections[0].content, /Remote desktop sessions/);
+
+  await uuService.setTakeover({ sessionId: 'uu:24780134', active: false, source: 'panel' }, {});
+  assert.deepEqual(await slots['E5:prompt-context']({ toolContext: 'cold' }, {}), { sections: [] });
+});
+
+test('E5 active, omitted, and unknown toolContext: preserves full session inventory', async (t) => {
+  const dir = await makeTempDir(t, 'uu-e5-active-');
+  const { driver } = createMockDriverFixture();
+  const uuService = createUuRemoteService({ systemDriver: driver, stateDir: dir });
+  const previewService = createUuPreviewService({ uuService });
+  t.after(() => previewService.dispose());
+  const slots = createUuSlotHandlers(previewService);
+
+  const baseline = await slots['E5:prompt-context']({}, {});
+  const activeRes = await slots['E5:prompt-context']({ toolContext: 'active' }, {});
+  const undefinedRes = await slots['E5:prompt-context']({ toolContext: undefined }, {});
+  const unknownRes = await slots['E5:prompt-context']({ toolContext: 'warm' }, {});
+
+  assert.equal(baseline.sections.length, 1);
+  assert.equal(baseline.sections[0].id, 'uu-remote-sessions');
+  assert.equal(baseline.sections[0].title, 'UU Remote sessions');
+  assert.match(baseline.sections[0].content, /Remote desktop sessions \(2\):/);
+  assert.match(baseline.sections[0].content, /Remote Mac Studio \(id=uu:24780134, uu-win32, active, 640x400, selected\)/);
+  assert.match(baseline.sections[0].content, /Office Workstation \(id=uu:24780555, uu-win32, offscreen, 1280x710\)/);
+  assert.deepEqual(activeRes, baseline);
+  assert.deepEqual(undefinedRes, baseline);
+  assert.deepEqual(unknownRes, baseline);
+});
+
+test('E5 probe failure propagates error instead of returning authoritative empty sections', async (t) => {
+  const failingPeekSlots = createUuSlotHandlers({
+    async peekState() {
+      throw new Error('transient win32 probe failure');
+    },
+  });
+  await assert.rejects(
+    () => failingPeekSlots['E5:prompt-context']({ toolContext: 'active' }, {}),
+    /transient win32 probe failure/,
+  );
+  await assert.rejects(
+    () => failingPeekSlots['E5:prompt-context']({ toolContext: 'cold' }, {}),
+    /transient win32 probe failure/,
+  );
+
+  const failingListSlots = createUuSlotHandlers({
+    async listState() {
+      throw new Error('listState probe failure');
+    },
+  });
+  await assert.rejects(
+    () => failingListSlots['E5:prompt-context']({}, {}),
+    /listState probe failure/,
+  );
+
+  const dir = await makeTempDir(t, 'uu-e5-probe-err-');
+  const { driver } = createMockDriverFixture();
+  const origInspect = driver.inspectTopology.bind(driver);
+  let failProbe = true;
+  driver.inspectTopology = async (...args) => {
+    if (failProbe) throw new Error('worker pipe broken');
+    return origInspect(...args);
+  };
+  const uuService = createUuRemoteService({ systemDriver: driver, stateDir: dir });
+  const previewService = createUuPreviewService({ uuService });
+  t.after(() => previewService.dispose());
+  const slots = createUuSlotHandlers(previewService);
+
+  await assert.rejects(
+    () => slots['E5:prompt-context']({ toolContext: 'active' }, {}),
+    /worker pipe broken/,
+  );
+
+  failProbe = false;
+  const recovered = await slots['E5:prompt-context']({ toolContext: 'active' }, {});
+  assert.equal(recovered.sections.length, 1);
+  assert.match(recovered.sections[0].content, /uu:24780134/);
 });

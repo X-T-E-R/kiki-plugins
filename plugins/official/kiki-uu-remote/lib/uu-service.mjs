@@ -902,7 +902,7 @@ export function createUuRemoteService({
     if (!flight) {
       flight = fetchCombinedTopologyLive(settings, context, { probePveResolution })
         .then((value) => {
-          if (topologyFreshTtlMs > 0 || topologyStaleTtlMs > 0) {
+          if (!value.error && (topologyFreshTtlMs > 0 || topologyStaleTtlMs > 0)) {
             topologyCache.set(key, { at: nowFn(), value });
           }
           return value;
@@ -932,7 +932,7 @@ export function createUuRemoteService({
     }
     if (force || probePveResolution) {
       const value = await fetchCombinedTopologyLive(settings, context, { probePveResolution });
-      if (topologyFreshTtlMs > 0 || topologyStaleTtlMs > 0) {
+      if (!value.error && (topologyFreshTtlMs > 0 || topologyStaleTtlMs > 0)) {
         topologyCache.set(key, { at: nowFn(), value });
       }
       return value;
@@ -2811,6 +2811,7 @@ export function createUuRemoteService({
       pairedDevices,
       remoteTerminals: args.includeTerminals ? remoteTerminals : undefined,
       cliDeviceError,
+      ...(topo.error ? { topologyError: topo.error } : {}),
     };
   }
 
