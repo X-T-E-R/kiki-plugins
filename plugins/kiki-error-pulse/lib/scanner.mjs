@@ -1,4 +1,4 @@
-import { lstat as lstatFile, open as openFile, readdir, readFile } from 'node:fs/promises';
+import { lstat as lstatFile, open as openFile, readdir, readFile, stat as statFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -10,7 +10,10 @@ import {
   formatWorkspaceLabel,
 } from './signature.mjs';
 import {
+  COLD_WINDOW_MS,
+  MAX_ACCOUNTED_SUBAGENT_TASKS_SAVED,
   MAX_PENDING_CALLS_SAVED,
+  createEmptyIndex,
   pruneIndex,
   queryIndexReport,
   readIndexFile,
@@ -93,6 +96,10 @@ function yieldImmediate() {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
+function createEmptyRuntimeState() {
+  return { pendingCalls: new Map(), activeStreak: null, accountedSubagentTasks: new Set() };
+}
+
 function hydrateFileRuntimeState(savedFileMeta) {
   const pendingCalls = new Map();
   const savedPending = savedFileMeta?.tailState?.pendingCalls;
@@ -107,16 +114,30 @@ function hydrateFileRuntimeState(savedFileMeta) {
     savedFileMeta?.tailState?.activeStreak && typeof savedFileMeta.tailState.activeStreak === 'object'
       ? { ...savedFileMeta.tailState.activeStreak }
       : null;
-  return { pendingCalls, activeStreak };
+  const accountedSubagentTasks = new Set();
+  const savedTasks = savedFileMeta?.tailState?.accountedSubagentTasks;
+  if (Array.isArray(savedTasks)) {
+    for (const taskId of savedTasks) {
+      if (typeof taskId === 'string' && taskId) {
+        accountedSubagentTasks.add(taskId);
+      }
+    }
+  }
+  return { pendingCalls, activeStreak, accountedSubagentTasks };
 }
 
 function serializeTailState(runtimeState) {
   const pendingEntries = [...runtimeState.pendingCalls.entries()].slice(-MAX_PENDING_CALLS_SAVED);
   const activeStreak = runtimeState.activeStreak ? { ...runtimeState.activeStreak } : null;
-  if (pendingEntries.length === 0 && !activeStreak) return undefined;
+  const accountedTasks =
+    runtimeState.accountedSubagentTasks instanceof Set
+      ? [...runtimeState.accountedSubagentTasks].slice(-MAX_ACCOUNTED_SUBAGENT_TASKS_SAVED)
+      : [];
+  if (pendingEntries.length === 0 && !activeStreak && accountedTasks.length === 0) return undefined;
   return {
     ...(pendingEntries.length > 0 ? { pendingCalls: pendingEntries } : {}),
     ...(activeStreak ? { activeStreak } : {}),
+    ...(accountedTasks.length > 0 ? { accountedSubagentTasks: accountedTasks } : {}),
   };
 }
 
@@ -145,6 +166,7 @@ export class ErrorPulseService {
     this.lastScanFailure = null;
     this.cachedIndex = null;
     this.cachedIndexPath = '';
+    this.cachedIndexStat = null;
     this.sessionWorkspaceCache = new Map();
   }
 
@@ -237,9 +259,36 @@ export class ErrorPulseService {
     };
   }
 
+  async #statIndexFile(indexPath) {
+    const fsStatIndex = this.deps.statIndexFile ?? statFile;
+    try {
+      const st = await fsStatIndex(indexPath);
+      return { exists: true, mtimeMs: st.mtimeMs, size: st.size };
+    } catch (error) {
+      if (error?.code === 'ENOENT') {
+        return { exists: false };
+      }
+      return { exists: false, error };
+    }
+  }
+
   async loadIndex(context) {
     const paths = resolvePulsePaths(this.effectiveContext(context), this.deps);
-    if (this.cachedIndex && this.cachedIndexPath === paths.indexPath) {
+    const diskStat = await this.#statIndexFile(paths.indexPath);
+    if (!diskStat.exists && !diskStat.error) {
+      this.cachedIndex = null;
+      this.cachedIndexPath = '';
+      this.cachedIndexStat = null;
+      return { exists: false, index: createEmptyIndex(), paths };
+    }
+    if (
+      this.cachedIndex &&
+      this.cachedIndexPath === paths.indexPath &&
+      diskStat.exists &&
+      this.cachedIndexStat &&
+      this.cachedIndexStat.size === diskStat.size &&
+      this.cachedIndexStat.mtimeMs === diskStat.mtimeMs
+    ) {
       return { exists: Boolean(this.cachedIndex.updatedAt), index: this.cachedIndex, paths };
     }
     const loaded = await readIndexFile(paths.indexPath);
@@ -247,6 +296,11 @@ export class ErrorPulseService {
       pruneIndex(loaded.index, this.now());
       this.cachedIndex = loaded.index;
       this.cachedIndexPath = paths.indexPath;
+      this.cachedIndexStat = diskStat.exists ? { mtimeMs: diskStat.mtimeMs, size: diskStat.size } : null;
+    } else {
+      this.cachedIndex = null;
+      this.cachedIndexPath = '';
+      this.cachedIndexStat = null;
     }
     return { ...loaded, paths };
   }
@@ -322,8 +376,9 @@ export class ErrorPulseService {
     const startedAtPerf = performance.now();
     const nowMs = this.now();
     const paths = resolvePulsePaths(effContext, this.deps);
+    const initialStat = await this.#statIndexFile(paths.indexPath);
     const { exists: indexExisted, index } = await readIndexFile(paths.indexPath);
-    const { prunedFiles: retentionPrunedFiles } = pruneIndex(index, nowMs);
+    const { prunedFiles: retentionPrunedFiles, prunedOrphanSigs } = pruneIndex(index, nowMs);
 
     const fsReaddir = this.deps.readdir ?? readdir;
     const fsStat = this.deps.statFile ?? lstatFile;
@@ -453,7 +508,7 @@ export class ErrorPulseService {
     const seenKeys = new Set();
     const newlyScannedKeys = new Set();
     const scratchBuf = Buffer.allocUnsafe(chunkBytes);
-    const coldBootstrapCutoffMs = nowMs - 7 * 24 * 3600 * 1000;
+    const coldBootstrapCutoffMs = nowMs - COLD_WINDOW_MS;
     const dirtyFiles = [];
 
     for (const { fullPath, relKey, st } of discoveredWireFiles) {
@@ -494,14 +549,14 @@ export class ErrorPulseService {
       let runtimeState;
 
       if (!saved) {
-        runtimeState = { pendingCalls: new Map(), activeStreak: null };
+        runtimeState = createEmptyRuntimeState();
         if (st.size > COLD_LARGE_FILE_BYTES) {
           startOffset = st.size - COLD_TAIL_WINDOW_BYTES;
           skipFirstPartialLine = true;
         }
       } else if (st.size < saved.offset) {
         // File truncated or replaced with a smaller log.
-        runtimeState = { pendingCalls: new Map(), activeStreak: null };
+        runtimeState = createEmptyRuntimeState();
         if (st.size > COLD_LARGE_FILE_BYTES) {
           startOffset = st.size - COLD_TAIL_WINDOW_BYTES;
           skipFirstPartialLine = true;
@@ -510,7 +565,7 @@ export class ErrorPulseService {
         }
       } else if (st.size - saved.offset > catchupJumpBytes) {
         // Tracked file grew by >64 MiB since last cursor: jump directly to fresh tail window.
-        runtimeState = { pendingCalls: new Map(), activeStreak: null };
+        runtimeState = createEmptyRuntimeState();
         startOffset = Math.max(0, st.size - COLD_TAIL_WINDOW_BYTES);
         skipFirstPartialLine = startOffset > 0;
       } else {
@@ -853,10 +908,17 @@ export class ErrorPulseService {
     index.updatedAt = finishedNowMs;
     index.lastScan = scanMeta;
 
-    // Persist atomically when new bytes/deletions occurred, on explicit scan_now, or on initial index creation.
-    if (filesScanned > 0 || prunedFiles > 0 || reason === 'scan_now' || !indexExisted) {
+    // Persist atomically when new bytes/deletions/orphan cleanups occurred, on explicit scan_now, or on initial index creation.
+    const didWrite =
+      filesScanned > 0 || prunedFiles > 0 || prunedOrphanSigs > 0 || reason === 'scan_now' || !indexExisted;
+    if (didWrite) {
       try {
-        await writeIndexAtomic(paths.indexPath, index, finishedNowMs, { protectedFileKeys: newlyScannedKeys });
+        await writeIndexAtomic(paths.indexPath, index, finishedNowMs, {
+          protectedFileKeys: newlyScannedKeys,
+          ...(typeof this.deps.maxIndexBytes === 'number' && this.deps.maxIndexBytes > 0
+            ? { maxBytes: this.deps.maxIndexBytes }
+            : {}),
+        });
       } catch (cause) {
         throw Object.assign(new Error('Could not save the Error Pulse index.', { cause }), { code: 'INDEX_COMMIT_FAILED' });
       }
@@ -864,6 +926,12 @@ export class ErrorPulseService {
     this.lastScanFailure = null;
     this.cachedIndex = index;
     this.cachedIndexPath = paths.indexPath;
+    if (didWrite) {
+      const afterStat = await this.#statIndexFile(paths.indexPath);
+      this.cachedIndexStat = afterStat.exists ? { mtimeMs: afterStat.mtimeMs, size: afterStat.size } : null;
+    } else {
+      this.cachedIndexStat = initialStat.exists ? { mtimeMs: initialStat.mtimeMs, size: initialStat.size } : null;
+    }
 
     return {
       index,

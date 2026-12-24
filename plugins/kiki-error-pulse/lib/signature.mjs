@@ -505,6 +505,26 @@ function stringifyToolOutput(output) {
   return '';
 }
 
+function consumeOrTrackSubagentTask(fileState, taskId) {
+  if (!fileState || !taskId) return false;
+  if (!(fileState.accountedSubagentTasks instanceof Set)) {
+    fileState.accountedSubagentTasks = new Set(
+      Array.isArray(fileState.accountedSubagentTasks) ? fileState.accountedSubagentTasks : [],
+    );
+  }
+  if (fileState.accountedSubagentTasks.has(taskId)) {
+    fileState.accountedSubagentTasks.delete(taskId);
+    return true;
+  }
+  fileState.accountedSubagentTasks.add(taskId);
+  while (fileState.accountedSubagentTasks.size > 64) {
+    const oldestTaskId = fileState.accountedSubagentTasks.values().next().value;
+    if (oldestTaskId === undefined) break;
+    fileState.accountedSubagentTasks.delete(oldestTaskId);
+  }
+  return false;
+}
+
 /**
  * Parse one pre-filtered wire.jsonl line into zero or more normalized pulse records.
  * Mutates `fileState.pendingCalls` to pair tool.call -> tool.result across lines and scans.
@@ -655,6 +675,15 @@ export function extractLineObservations(line, fileState, fallbackTsMs) {
     evType === 'step.failed' ||
     evType === 'model.error'
   ) {
+    if (evType === 'subagent.failed') {
+      const taskId =
+        (typeof ev.taskId === 'string' && ev.taskId.trim()) ||
+        (typeof root.taskId === 'string' && root.taskId.trim()) ||
+        '';
+      if (consumeOrTrackSubagentTask(fileState, taskId)) {
+        return null;
+      }
+    }
     const errObj = ev.error && typeof ev.error === 'object' ? ev.error : root.error;
     const code =
       (typeof ev.code === 'string' && ev.code) ||
@@ -717,6 +746,10 @@ export function extractLineObservations(line, fileState, fallbackTsMs) {
 
   if (evType === 'task.terminated' && ev.info && (ev.info.status === 'failed' || ev.info.status === 'timed_out')) {
     const isAgent = ev.info.kind === 'agent';
+    const terminatedTaskId = typeof ev.info.taskId === 'string' ? ev.info.taskId.trim() : '';
+    if (isAgent && consumeOrTrackSubagentTask(fileState, terminatedTaskId)) {
+      return null;
+    }
     const lifecycleType = isAgent ? 'subagent.failed' : 'task.failed';
     const tail = typeof root.outputTail === 'string' && root.outputTail.trim() ? root.outputTail : '';
     const rawError = tail || `Background ${ev.info.kind || 'task'} ${ev.info.status}`;

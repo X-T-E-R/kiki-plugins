@@ -4,10 +4,13 @@ import path from 'node:path';
 
 export const INDEX_SCHEMA_VERSION = 1;
 export const RETENTION_HOURS = 30 * 24;
+export const COLD_WINDOW_HOURS = 7 * 24;
+export const COLD_WINDOW_MS = COLD_WINDOW_HOURS * 3600_000;
 export const MAX_SAMPLES_PER_SIGNATURE = 5;
 export const MAX_SIGNATURES = 350;
 export const MAX_STREAK_EPISODES = 120;
 export const MAX_PENDING_CALLS_SAVED = 16;
+export const MAX_ACCOUNTED_SUBAGENT_TASKS_SAVED = 32;
 export const SOFT_MAX_INDEX_BYTES = 1800 * 1024;
 
 export function createEmptyIndex() {
@@ -81,8 +84,14 @@ export async function writeIndexAtomic(indexPath, index, nowMs = Date.now(), opt
   pruneIndex(index, nowMs);
   const maxBytes = typeof options.maxBytes === 'number' && options.maxBytes > 0 ? options.maxBytes : SOFT_MAX_INDEX_BYTES;
   let serialized = JSON.stringify(index);
-  if (Buffer.byteLength(serialized, 'utf8') > maxBytes) {
-    trimIndexUnderByteCap(index, { maxBytes, protectedFileKeys: options.protectedFileKeys });
+  const serializedBytes = Buffer.byteLength(serialized, 'utf8');
+  if (serializedBytes > maxBytes) {
+    trimIndexUnderByteCap(index, {
+      maxBytes,
+      nowMs,
+      protectedFileKeys: options.protectedFileKeys,
+      initialBytes: serializedBytes,
+    });
     serialized = JSON.stringify(index);
   }
   await mkdir(path.dirname(indexPath), { recursive: true });
@@ -278,10 +287,26 @@ export function refreshStreakEpisodeInIndex(index, streakInfo) {
   }
 }
 
+function pruneOrphanBucketSigs(index) {
+  const liveSigs = index.signatures || {};
+  let pruned = 0;
+  for (const bucket of Object.values(index.buckets || {})) {
+    if (!bucket || typeof bucket !== 'object' || !bucket.sigs || typeof bucket.sigs !== 'object') continue;
+    for (const sigId of Object.keys(bucket.sigs)) {
+      if (!Object.prototype.hasOwnProperty.call(liveSigs, sigId)) {
+        delete bucket.sigs[sigId];
+        pruned += 1;
+      }
+    }
+  }
+  return pruned;
+}
+
 export function pruneIndex(index, nowMs = Date.now()) {
   const minHour = Math.floor(nowMs / 3600_000) - RETENTION_HOURS;
   const minTs = minHour * 3600_000;
   const referencedSigCounts = new Map();
+  let prunedOrphanSigs = 0;
 
   for (const [hourKey, bucket] of Object.entries(index.buckets)) {
     const h = Number(hourKey);
@@ -293,6 +318,9 @@ export function pruneIndex(index, nowMs = Date.now()) {
       const count = Array.isArray(tuple) ? tuple[0] || 0 : 0;
       if (count > 0) {
         referencedSigCounts.set(sigId, (referencedSigCounts.get(sigId) || 0) + count);
+      } else {
+        delete bucket.sigs[sigId];
+        prunedOrphanSigs += 1;
       }
     }
   }
@@ -320,6 +348,8 @@ export function pruneIndex(index, nowMs = Date.now()) {
       delete index.signatures[dropId];
     }
   }
+
+  prunedOrphanSigs += pruneOrphanBucketSigs(index);
 
   if (Array.isArray(index.streakEpisodes)) {
     index.streakEpisodes = index.streakEpisodes
@@ -363,73 +393,221 @@ export function pruneIndex(index, nowMs = Date.now()) {
         ) {
           delete fileMeta.tailState.activeStreak;
         }
-        if (!fileMeta.tailState.pendingCalls && !fileMeta.tailState.activeStreak) {
+        if (Array.isArray(fileMeta.tailState.accountedSubagentTasks)) {
+          fileMeta.tailState.accountedSubagentTasks = fileMeta.tailState.accountedSubagentTasks
+            .filter((id) => typeof id === 'string' && id.length > 0)
+            .slice(-MAX_ACCOUNTED_SUBAGENT_TASKS_SAVED);
+          if (fileMeta.tailState.accountedSubagentTasks.length === 0) {
+            delete fileMeta.tailState.accountedSubagentTasks;
+          }
+        } else {
+          delete fileMeta.tailState.accountedSubagentTasks;
+        }
+        if (
+          !fileMeta.tailState.pendingCalls &&
+          !fileMeta.tailState.activeStreak &&
+          !fileMeta.tailState.accountedSubagentTasks
+        ) {
           delete fileMeta.tailState;
         }
       }
     }
   }
-  return { prunedFiles };
+  return { prunedFiles, prunedOrphanSigs };
 }
 
-export function trimIndexUnderByteCap(index, { maxBytes = SOFT_MAX_INDEX_BYTES, protectedFileKeys = null } = {}) {
-  const isProtected = (key, meta) => Boolean(meta?.partial || protectedFileKeys?.has(key));
+export function trimIndexUnderByteCap(
+  index,
+  { maxBytes = SOFT_MAX_INDEX_BYTES, nowMs = Date.now(), protectedFileKeys = null, initialBytes = null } = {},
+) {
+  const coldCutoffMs = nowMs - COLD_WINDOW_MS;
   const fileTs = (meta) =>
     typeof meta?.mtimeMs === 'number' && meta.mtimeMs > 0
       ? meta.mtimeMs
       : typeof meta?.lastSeenAt === 'number' && meta.lastSeenAt > 0
         ? meta.lastSeenAt
         : 0;
-  const underCap = () => Buffer.byteLength(JSON.stringify(index), 'utf8') <= maxBytes;
+  const isStaleFile = (meta) => {
+    const ts = fileTs(meta);
+    return ts === 0 || ts < coldCutoffMs;
+  };
+  const isProtected = (key, meta) => Boolean(protectedFileKeys?.has(key) || (meta?.partial && !isStaleFile(meta)));
+  const byteLen = (value) => Buffer.byteLength(JSON.stringify(value), 'utf8');
+  const entryBytes = (key, value) => Buffer.byteLength(JSON.stringify(key), 'utf8') + 1 + byteLen(value) + 1;
 
-  // 1. Strip tailState from oldest non-dirty files first.
-  const filesWithTail = Object.entries(index.files || {})
-    .filter(([key, meta]) => meta?.tailState && !isProtected(key, meta))
+  // 0. Scrub any dead bucket.sigs references first.
+  const prunedOrphans = pruneOrphanBucketSigs(index);
+  let currentBytes =
+    prunedOrphans === 0 && typeof initialBytes === 'number' && initialBytes > 0 ? initialBytes : byteLen(index);
+  let excessBytes = currentBytes - maxBytes;
+  if (excessBytes <= 0) return;
+
+  const recheck = () => {
+    currentBytes = byteLen(index);
+    excessBytes = currentBytes - maxBytes;
+    return excessBytes <= 0;
+  };
+
+  // 1. Stale (>7d) non-protected files (including stale >7d partial:true): strip tailState, then evict oldest-first.
+  const staleFiles = Object.entries(index.files || {})
+    .filter(([key, meta]) => !isProtected(key, meta) && isStaleFile(meta))
     .sort(([, a], [, b]) => fileTs(a) - fileTs(b));
-  for (const [, meta] of filesWithTail) {
-    delete meta.tailState;
-  }
-  if (underCap()) return;
 
-  // 2. Evict oldest non-dirty index.files entries before touching any active signatures.
-  const evictableFiles = Object.entries(index.files || {})
+  let mutated = false;
+  for (const [, meta] of staleFiles) {
+    if (!meta?.tailState) continue;
+    excessBytes -= entryBytes('tailState', meta.tailState);
+    delete meta.tailState;
+    mutated = true;
+    if (excessBytes <= 0 && recheck()) return;
+  }
+  if (mutated && recheck()) return;
+
+  mutated = false;
+  for (const [key, meta] of staleFiles) {
+    excessBytes -= entryBytes(key, meta);
+    delete index.files[key];
+    mutated = true;
+    if (excessBytes <= 0 && recheck()) return;
+  }
+  if (mutated && recheck()) return;
+
+  // 2. Shrink secondary regenerable / display caches while preserving <7d cursors and pending accountedSubagentTasks.
+  if (Array.isArray(index.streakEpisodes) && index.streakEpisodes.length > 50) {
+    index.streakEpisodes = index.streakEpisodes.slice(0, 50);
+    if (recheck()) return;
+  }
+
+  // Trim signature samples progressively (2 -> 1 -> 0), oldest signatures first.
+  const sigsOldestFirst = Object.values(index.signatures || {}).sort(
+    (a, b) => (a.lastSeenAt || 0) - (b.lastSeenAt || 0),
+  );
+  for (const sampleCap of [2, 1, 0]) {
+    mutated = false;
+    for (const sig of sigsOldestFirst) {
+      if (!Array.isArray(sig?.samples) || sig.samples.length <= sampleCap) continue;
+      const dropped = sig.samples.splice(0, sig.samples.length - sampleCap);
+      excessBytes -= byteLen(dropped);
+      mutated = true;
+      if (excessBytes <= 0 && recheck()) return;
+    }
+    if (mutated && recheck()) return;
+  }
+
+  // Strip optional metadata from non-protected <7d files (pendingCalls/activeStreak, then workspace)
+  // while retaining minimal { size, mtimeMs, offset } cursors and pending accountedSubagentTasks.
+  const activeEvictableFiles = Object.entries(index.files || {})
     .filter(([key, meta]) => !isProtected(key, meta))
     .sort(([, a], [, b]) => fileTs(a) - fileTs(b));
-  let cursor = 0;
-  while (cursor < evictableFiles.length && !underCap()) {
-    const remaining = evictableFiles.length - cursor;
-    const batchSize = Math.max(1, Math.ceil(remaining * 0.25));
-    const end = Math.min(evictableFiles.length, cursor + batchSize);
-    for (let i = cursor; i < end; i += 1) {
-      delete index.files[evictableFiles[i][0]];
-    }
-    cursor = end;
-  }
-  if (underCap()) return;
 
-  // 3. Trim secondary caches (streak episodes, remaining tailState pendingCalls, excess samples).
-  index.streakEpisodes = (index.streakEpisodes || []).slice(0, 50);
+  mutated = false;
+  for (const [, meta] of activeEvictableFiles) {
+    const ts = meta?.tailState;
+    if (!ts || (!ts.pendingCalls && !ts.activeStreak)) continue;
+    if (ts.pendingCalls) {
+      excessBytes -= entryBytes('pendingCalls', ts.pendingCalls);
+      delete ts.pendingCalls;
+      mutated = true;
+    }
+    if (ts.activeStreak) {
+      excessBytes -= entryBytes('activeStreak', ts.activeStreak);
+      delete ts.activeStreak;
+      mutated = true;
+    }
+    if (!ts.accountedSubagentTasks || ts.accountedSubagentTasks.length === 0) {
+      delete meta.tailState;
+      excessBytes -= 15;
+    }
+    if (excessBytes <= 0 && recheck()) return;
+  }
+  if (mutated && recheck()) return;
+
+  mutated = false;
+  for (const [, meta] of activeEvictableFiles) {
+    if (!meta || !meta.workspace) continue;
+    excessBytes -= entryBytes('workspace', meta.workspace);
+    delete meta.workspace;
+    mutated = true;
+    if (excessBytes <= 0 && recheck()) return;
+  }
+  if (mutated && recheck()) return;
+
+  // Remaining secondary caches: remaining streakEpisodes and protected pendingCalls (>4).
+  mutated = false;
+  if (Array.isArray(index.streakEpisodes) && index.streakEpisodes.length > 0) {
+    while (index.streakEpisodes.length > 0) {
+      const removed = index.streakEpisodes.pop();
+      excessBytes -= byteLen(removed) + 1;
+      mutated = true;
+      if (excessBytes <= 0 && recheck()) return;
+    }
+  }
   for (const fileMeta of Object.values(index.files || {})) {
     if (fileMeta?.tailState?.pendingCalls?.length > 4) {
-      fileMeta.tailState.pendingCalls = fileMeta.tailState.pendingCalls.slice(-4);
+      const dropped = fileMeta.tailState.pendingCalls.splice(0, fileMeta.tailState.pendingCalls.length - 4);
+      excessBytes -= byteLen(dropped);
+      mutated = true;
+      if (excessBytes <= 0 && recheck()) return;
     }
   }
-  for (const sig of Object.values(index.signatures || {})) {
-    if (Array.isArray(sig?.samples) && sig.samples.length > 2) {
-      sig.samples = sig.samples.slice(-2);
-    }
-  }
-  if (underCap()) return;
+  if (mutated && recheck()) return;
 
-  // 4. Last resort only: evict oldest signatures until under byte cap.
-  let sigEntries = Object.values(index.signatures || {}).sort((a, b) => (a.lastSeenAt || 0) - (b.lastSeenAt || 0));
-  while (sigEntries.length > 0 && !underCap()) {
-    const dropCount = Math.max(1, Math.ceil(sigEntries.length * 0.35));
-    for (let i = 0; i < dropCount && i < sigEntries.length; i += 1) {
-      delete index.signatures[sigEntries[i].id];
+  // 3. Evict oldest signatures one-by-one and immediately scrub their bucket.sigs references
+  //    without ever clearing surviving signatures' bucket.sigs or deleting <30d buckets.
+  if (sigsOldestFirst.length > 0) {
+    const sigBuckets = new Map();
+    for (const bucket of Object.values(index.buckets || {})) {
+      if (!bucket || typeof bucket !== 'object' || !bucket.sigs || typeof bucket.sigs !== 'object') continue;
+      for (const sigId of Object.keys(bucket.sigs)) {
+        let list = sigBuckets.get(sigId);
+        if (!list) {
+          list = [];
+          sigBuckets.set(sigId, list);
+        }
+        list.push(bucket);
+      }
     }
-    sigEntries = sigEntries.slice(dropCount);
+    mutated = false;
+    for (const sig of sigsOldestFirst) {
+      const sigId = sig.id;
+      if (!Object.prototype.hasOwnProperty.call(index.signatures, sigId)) continue;
+      excessBytes -= entryBytes(sigId, index.signatures[sigId]);
+      delete index.signatures[sigId];
+      const bucketsWithSig = sigBuckets.get(sigId);
+      if (bucketsWithSig) {
+        for (const bucket of bucketsWithSig) {
+          if (Object.prototype.hasOwnProperty.call(bucket.sigs, sigId)) {
+            excessBytes -= entryBytes(sigId, bucket.sigs[sigId]);
+            delete bucket.sigs[sigId];
+          }
+        }
+      }
+      mutated = true;
+      if (excessBytes <= 0 && recheck()) return;
+    }
+    if (mutated && recheck()) return;
   }
+
+  // 4. Last resort only under extreme maxBytes: strip remaining accountedSubagentTasks, then evict oldest <7d cursors.
+  mutated = false;
+  for (const [, meta] of activeEvictableFiles) {
+    if (!meta?.tailState) continue;
+    excessBytes -= entryBytes('tailState', meta.tailState);
+    delete meta.tailState;
+    mutated = true;
+    if (excessBytes <= 0 && recheck()) return;
+  }
+  if (mutated && recheck()) return;
+
+  mutated = false;
+  for (const [key, meta] of activeEvictableFiles) {
+    if (!Object.prototype.hasOwnProperty.call(index.files, key)) continue;
+    excessBytes -= entryBytes(key, meta);
+    delete index.files[key];
+    mutated = true;
+    if (excessBytes <= 0 && recheck()) return;
+  }
+  if (mutated) recheck();
 }
 
 function matchesToolFilter(toolName, toolFilter) {

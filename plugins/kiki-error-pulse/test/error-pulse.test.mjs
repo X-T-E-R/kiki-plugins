@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFile, mkdir, mkdtemp, open, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, open, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
@@ -15,7 +15,15 @@ import {
   register,
 } from '../entry.mjs';
 import { buildErrorSignature, redactSecrets } from '../lib/signature.mjs';
-import { SOFT_MAX_INDEX_BYTES, createEmptyIndex, recordErrorSignatureInIndex, writeIndexAtomic } from '../lib/store.mjs';
+import {
+  MAX_SIGNATURES,
+  SOFT_MAX_INDEX_BYTES,
+  createEmptyIndex,
+  pruneIndex,
+  recordErrorSignatureInIndex,
+  trimIndexUnderByteCap,
+  writeIndexAtomic,
+} from '../lib/store.mjs';
 
 const pluginRoot = path.dirname(import.meta.dirname);
 const repoRoot = path.resolve(pluginRoot, '..', '..');
@@ -1227,6 +1235,696 @@ test('index-v1.json without lastStepKey/stepKey in tailState remains backward co
     const streaks = await svc.executeTool({ action: 'streaks', toolFilter: 'Bash', windowHours: 24 });
     assert.equal(streaks.episodes.length, 1);
     assert.equal(streaks.episodes[0].length, 2);
+  });
+});
+
+test('Defect A-1: pruneIndex and trimIndexUnderByteCap scrub orphan bucket.sigs while preserving bucket aggregates', async () => {
+  // Deterministic mid-hour timestamp avoids top-of-hour boundary jitter (e.g. XX:00:05Z).
+  const now = Date.UTC(2026, 11, 24, 10, 30, 0);
+  const index = createEmptyIndex();
+  const sampleBaseTs = now - 10_000;
+  const hourKey = String(Math.floor(sampleBaseTs / 3600_000));
+
+  // Seed MAX_SIGNATURES + 40 distinct signatures so pruneIndex must evict 40 signatures.
+  for (let i = 0; i < MAX_SIGNATURES + 40; i += 1) {
+    const sig = buildErrorSignature({ kind: 'tool', tool: 'Bash', rawError: `SIG_OVERFLOW_CASE_${i}` });
+    // Give the first 350 higher counts so the last 40 are evicted deterministically.
+    const repeat = i < MAX_SIGNATURES ? 3 : 1;
+    for (let r = 0; r < repeat; r += 1) {
+      recordErrorSignatureInIndex(
+        index,
+        {
+          sig,
+          sample: {
+            workspace: 'ws_orphan',
+            sessionId: 's1',
+            agentId: 'main',
+            timestamp: sampleBaseTs + i,
+            tool: 'Bash',
+            argsPreview: '',
+            errorPreview: `SIG_OVERFLOW_CASE_${i}`,
+          },
+          timestamp: sampleBaseTs + i,
+          countUncountedToolCall: true,
+        },
+        now,
+      );
+    }
+  }
+  // Inject 100 pre-existing orphan bucket.sigs references (mimicking real index-v1.json drift).
+  for (let j = 0; j < 100; j += 1) {
+    index.buckets[hourKey].sigs[`sig_dead_orphan_${j}`] = [4, 0];
+  }
+
+  const bucketBefore = index.buckets[hourKey];
+  const expectedCalls = bucketBefore.calls;
+  const expectedErrors = bucketBefore.errors;
+  const expectedBashTuple = [...bucketBefore.tools.Bash];
+
+  pruneIndex(index, now);
+
+  assert.equal(Object.keys(index.signatures).length, MAX_SIGNATURES);
+  const remainingSigIds = Object.keys(index.buckets[hourKey].sigs);
+  assert.equal(remainingSigIds.length, MAX_SIGNATURES);
+  for (const sigId of remainingSigIds) {
+    assert.ok(
+      Object.prototype.hasOwnProperty.call(index.signatures, sigId),
+      `Orphan sigId ${sigId} remained in bucket.sigs after pruneIndex`,
+    );
+  }
+  // Bucket aggregates must be untouched.
+  assert.equal(index.buckets[hourKey].calls, expectedCalls);
+  assert.equal(index.buckets[hourKey].errors, expectedErrors);
+  assert.deepStrictEqual(index.buckets[hourKey].tools.Bash, expectedBashTuple);
+
+  // Now force trimIndexUnderByteCap into signature eviction and verify zero orphan bucket.sigs remain.
+  const tightCap = 12 * 1024;
+  trimIndexUnderByteCap(index, { maxBytes: tightCap, nowMs: now });
+  assert.ok(Buffer.byteLength(JSON.stringify(index), 'utf8') <= tightCap);
+  assert.ok(Object.keys(index.signatures).length < MAX_SIGNATURES);
+  for (const [hk, bucket] of Object.entries(index.buckets)) {
+    for (const sigId of Object.keys(bucket.sigs || {})) {
+      assert.ok(
+        Object.prototype.hasOwnProperty.call(index.signatures, sigId),
+        `Orphan sigId ${sigId} remained in bucket ${hk} after trimIndexUnderByteCap`,
+      );
+    }
+  }
+  assert.equal(index.buckets[hourKey].calls, expectedCalls);
+  assert.equal(index.buckets[hourKey].errors, expectedErrors);
+});
+
+test('Defect A-2: stale >7d partial:true files are evicted under byte cap while active <7d partial files and recent cursors stay protected', async () => {
+  await withTempHome(async (kikiHome) => {
+    const now = Date.UTC(2026, 11, 24, 10, 30, 0);
+    const indexPath = path.join(kikiHome, 'plugins', 'data', 'kiki-error-pulse', 'index-v1.json');
+    const index = createEmptyIndex();
+
+    // 400 stale >7d partial:true files (15 days old) that previously locked trimIndexUnderByteCap.
+    const staleMtime = now - 15 * 86400_000;
+    for (let i = 0; i < 400; i += 1) {
+      index.files[`ws_stale/sess_partial_${i}/agents/main/wire.jsonl`] = {
+        size: 100_000,
+        mtimeMs: staleMtime + i,
+        offset: 50_000,
+        partial: true,
+        workspace: `workspace/stale_partial_project_${i}`,
+      };
+    }
+
+    // 1 active <7d partial:true file (30 minutes old) that MUST stay protected.
+    const activePartialKey = 'ws_active/sess_mid_scan/agents/main/wire.jsonl';
+    index.files[activePartialKey] = {
+      size: 20_000_000,
+      mtimeMs: now - 30 * 60_000,
+      offset: 16_000_000,
+      partial: true,
+      workspace: 'workspace/active_partial',
+    };
+
+    // 15 active <7d non-partial files (2 hours old) that MUST NOT be evicted when stale partials can be dropped.
+    const activeRecentKeys = [];
+    for (let i = 0; i < 15; i += 1) {
+      const k = `ws_active/sess_recent_${i}/agents/main/wire.jsonl`;
+      activeRecentKeys.push(k);
+      index.files[k] = {
+        size: 8192,
+        mtimeMs: now - 2 * 3600_000 + i * 1000,
+        offset: 8192,
+        workspace: `workspace/recent_${i}`,
+      };
+    }
+
+    // 10 active signatures.
+    for (let i = 0; i < 10; i += 1) {
+      const sig = buildErrorSignature({ kind: 'tool', tool: 'Edit', rawError: `PROTECTED_ACTIVE_SIG_${i}` });
+      recordErrorSignatureInIndex(
+        index,
+        {
+          sig,
+          sample: {
+            workspace: 'workspace/recent_0',
+            sessionId: 'sess_recent_0',
+            agentId: 'main',
+            timestamp: now - 1000 + i,
+            tool: 'Edit',
+            argsPreview: '',
+            errorPreview: `PROTECTED_ACTIVE_SIG_${i}`,
+          },
+          timestamp: now - 1000 + i,
+        },
+        now,
+      );
+    }
+
+    // Cap allows all active files + signatures (~10 KB) but is well below the 400 stale partials (~65 KB).
+    const capBytes = 16 * 1024;
+    assert.ok(Buffer.byteLength(JSON.stringify(index), 'utf8') > capBytes);
+
+    await writeIndexAtomic(indexPath, index, now, { maxBytes: capBytes });
+    const persisted = JSON.parse(await readFile(indexPath, 'utf8'));
+    assert.ok(Buffer.byteLength(JSON.stringify(persisted), 'utf8') <= capBytes);
+
+    // Active partial and all 15 active <7d cursors MUST survive; oldest stale partials MUST be evicted first.
+    assert.ok(persisted.files[activePartialKey], 'Active <7d partial file was wrongly evicted');
+    for (const k of activeRecentKeys) {
+      assert.ok(persisted.files[k], `Active <7d cursor ${k} was evicted while stale >7d partials existed`);
+    }
+    const remainingStalePartials = Object.keys(persisted.files).filter((k) => k.startsWith('ws_stale/'));
+    assert.ok(
+      remainingStalePartials.length < 100,
+      `Expected oldest stale >7d partial files to be evicted, ${remainingStalePartials.length} remained`,
+    );
+    assert.equal(persisted.files['ws_stale/sess_partial_0/agents/main/wire.jsonl'], undefined);
+    assert.equal(Object.keys(persisted.signatures).length, 10);
+    assert.equal(persisted.cursorEvictionFloorMs, undefined);
+  });
+});
+
+function buildNearCapSeedIndex(now, { extraSampleBytes = 360, numBuckets = 715, numSigs = 335 } = {}) {
+  const index = createEmptyIndex();
+  index.updatedAt = now - 60_000;
+  const nowHour = Math.floor(now / 3600_000);
+  const sigs = [];
+  const previewPad = '中'.repeat(Math.floor(extraSampleBytes / 3));
+  for (let i = 0; i < numSigs; i += 1) {
+    const ts = now - (numSigs - i) * 60_000;
+    const sig = buildErrorSignature({ kind: 'tool', tool: 'Edit', rawError: `SEED_NEAR_CAP_SIG_${i}` });
+    sigs.push(sig);
+    for (let s = 0; s < 5; s += 1) {
+      recordErrorSignatureInIndex(
+        index,
+        {
+          sig,
+          sample: {
+            workspace: `workspace/near_cap_project_${i}`,
+            sessionId: `sess_seed_${i}`,
+            agentId: 'main',
+            timestamp: ts + s,
+            tool: 'Edit',
+            argsPreview: `arg_${i}_${s}_${previewPad}`,
+            errorPreview: `SEED_NEAR_CAP_SIG_${i}_${previewPad}`,
+          },
+          timestamp: ts + s,
+        },
+        now,
+      );
+    }
+  }
+  for (let h = 0; h < numBuckets; h += 1) {
+    const hourKey = String(nowHour - h);
+    const existing = index.buckets[hourKey];
+    const tools = existing?.tools || {};
+    for (let t = 0; t < 24; t += 1) {
+      const name = `CallTool:mcp_service_tool_${String(t).padStart(2, '0')}`;
+      if (!tools[name]) tools[name] = [10, 1, 0];
+    }
+    const bucketSigs = existing?.sigs || {};
+    for (let k = 0; k < 25; k += 1) {
+      const sig = sigs[(h + k) % sigs.length];
+      if (!bucketSigs[sig.id]) bucketSigs[sig.id] = [2, 0];
+    }
+    index.buckets[hourKey] = {
+      calls: (existing?.calls || 0) + 240,
+      errors: (existing?.errors || 0) + 24,
+      lifecycleErrors: existing?.lifecycleErrors || 0,
+      streaks: existing?.streaks || 0,
+      tools,
+      lifecycle: existing?.lifecycle || {},
+      sigs: bucketSigs,
+    };
+  }
+  return index;
+}
+
+test('F1: near-cap multi-tick budgetPaused preserves all <7d cursors without skipping F9 and 58B append reads only delta', async () => {
+  await withTempHome(async (kikiHome) => {
+    const now = Date.UTC(2026, 11, 24, 10, 30, 0);
+    const indexPath = path.join(kikiHome, 'plugins', 'data', 'kiki-error-pulse', 'index-v1.json');
+
+    // Seed a valid near-SOFT_MAX_INDEX_BYTES index (715 buckets + 335 live sigs with samples, 0 orphans).
+    const seedIndex = buildNearCapSeedIndex(now, { extraSampleBytes: 360 });
+    assert.ok(
+      Buffer.byteLength(JSON.stringify(seedIndex), 'utf8') > SOFT_MAX_INDEX_BYTES,
+      'Seed index should exercise real SOFT_MAX_INDEX_BYTES pressure',
+    );
+    await writeIndexAtomic(indexPath, seedIndex, now);
+    const seededSize = (await stat(indexPath)).size;
+    assert.ok(
+      seededSize <= SOFT_MAX_INDEX_BYTES && seededSize > SOFT_MAX_INDEX_BYTES - 5000,
+      `Expected seeded index within 5 KB of SOFT_MAX_INDEX_BYTES, got ${seededSize}`,
+    );
+
+    // 1. Place 9 <7d wire.jsonl files (mtime 2..18 min ago): F1..F8 are ~64 KiB each, F9 is tiny;
+    //    F4, F5, F6, F9 each contain 1 turn.failed. With 256 KiB budget/tick, Tick 1 scans F1..F4,
+    //    Tick 2 scans F5..F8, Tick 3 scans F9. All 9 cursors must stay intact with zero missed or replayed events.
+    const fillerLine = `${JSON.stringify({
+      type: 'context.append_loop_event',
+      time: now - 30 * 60_000,
+      event: { type: 'content.part', part: { type: 'text', text: 'p'.repeat(900) } },
+    })}\n`;
+    const filePaths = [];
+    for (let idx = 1; idx <= 9; idx += 1) {
+      const dir = path.join(kikiHome, 'sessions', 'ws_f1', `session_f${idx}`, 'agents', 'main');
+      await mkdir(dir, { recursive: true });
+      const wirePath = path.join(dir, 'wire.jsonl');
+      const mtimeMs = now - idx * 2 * 60_000;
+      const chunks = [];
+      let bytes = 0;
+      if (idx <= 8) {
+        while (bytes < 64 * 1024) {
+          chunks.push(fillerLine);
+          bytes += Buffer.byteLength(fillerLine, 'utf8');
+        }
+      }
+      if ([4, 5, 6, 9].includes(idx)) {
+        chunks.push(
+          `${JSON.stringify({ type: 'turn.failed', message: `F1_TURN_FAILURE_FILE_${idx}`, time: mtimeMs })}\n`,
+        );
+      }
+      await writeFile(wirePath, chunks.join(''), 'utf8');
+      const dt = new Date(mtimeMs);
+      await utimes(wirePath, dt, dt);
+      filePaths.push(wirePath);
+    }
+
+    const svc = errorPulseServiceForTests({
+      kikiHome,
+      now: () => now,
+      maxBytesOverride: 256 * 1024,
+    });
+
+    const tick1 = await svc.executeTool({ action: 'scan_now', windowHours: 24 });
+    assert.equal(tick1.budgetPaused, true);
+    const tick2 = await svc.executeTool({ action: 'scan_now', windowHours: 24 });
+    assert.equal(tick2.budgetPaused, true);
+    const tick3 = await svc.executeTool({ action: 'scan_now', windowHours: 24 });
+    assert.equal(tick3.budgetPaused, false);
+
+    const turnFail3 = tick3.lifecycleFailures.find((item) => item.type === 'turn.failed');
+    assert.equal(turnFail3?.count, 4, 'All 4 turn.failed events across F4/F5/F6/F9 must be counted (F9 must not be skipped)');
+    const panelState3 = await svc.handlePanel('state', { windowHours: 24 });
+    assert.equal(panelState3.lifecycleFailures.find((item) => item.type === 'turn.failed')?.count, 4);
+
+    // Tick 4: unchanged -> 0 bytes read, all 9 skipped, count stays 4, no global cursorEvictionFloorMs persisted.
+    const tick4 = await svc.executeTool({ action: 'scan_now', windowHours: 24 });
+    assert.equal(tick4.bytesRead, 0);
+    assert.equal(tick4.filesScanned, 0);
+    assert.equal(tick4.filesSkippedUnchanged, 9);
+    assert.equal(tick4.lifecycleFailures.find((item) => item.type === 'turn.failed')?.count, 4);
+    const diskIndex = JSON.parse(await readFile(indexPath, 'utf8'));
+    assert.equal(diskIndex.cursorEvictionFloorMs, undefined);
+    assert.equal(Object.keys(diskIndex.files).length, 9);
+
+    // 2. Append a small 58-byte turn.failed line to F4 (64 KiB file whose cursor survived near-cap writes),
+    //    restore full 16 MiB budget -> MUST read ONLY the appended bytes (zero prefix replay) and increment 4 -> 5!
+    const appendLine = `${JSON.stringify({ type: 'turn.failed', message: 'F1_APPEND_D', time: now - 1000 })}\n`;
+    const appendBytes = Buffer.byteLength(appendLine, 'utf8');
+    await appendFile(filePaths[3], appendLine, 'utf8');
+    const appendDt = new Date(now - 1000);
+    await utimes(filePaths[3], appendDt, appendDt);
+
+    svc.deps.maxBytesOverride = undefined;
+    const afterAppend = await svc.executeTool({ action: 'scan_now', windowHours: 24 });
+    assert.equal(afterAppend.filesScanned, 1);
+    assert.equal(afterAppend.bytesRead, appendBytes, `Expected delta-only read of ${appendBytes} B, got ${afterAppend.bytesRead} B`);
+    assert.equal(afterAppend.lifecycleFailures.find((item) => item.type === 'turn.failed')?.count, 5);
+    const panelAfterAppend = await svc.handlePanel('state', { windowHours: 24 });
+    assert.equal(panelAfterAppend.lifecycleFailures.find((item) => item.type === 'turn.failed')?.count, 5);
+  });
+});
+
+test('F2: surviving signature spanning both sides of 7d window keeps exact 168h and 720h counts under SOFT_MAX_INDEX_BYTES', async () => {
+  await withTempHome(async (kikiHome) => {
+    const now = Date.UTC(2026, 11, 24, 10, 30, 0);
+    const indexPath = path.join(kikiHome, 'plugins', 'data', 'kiki-error-pulse', 'index-v1.json');
+
+    // Seed 715 hourly buckets + 333 other signatures with heavy samples so total exceeds SOFT_MAX_INDEX_BYTES.
+    const index = buildNearCapSeedIndex(now, { extraSampleBytes: 380, numBuckets: 715, numSigs: 333 });
+
+    // Add 1 target turn.failed signature: 1 occurrence within last 1h + 400 occurrences across 181..580h ago = 401 in 720h.
+    const targetSig = buildErrorSignature({ kind: 'lifecycle', tool: 'turn.failed', rawError: 'F2_TARGET_STREAM_ABORT' });
+    recordErrorSignatureInIndex(
+      index,
+      {
+        sig: targetSig,
+        sample: {
+          workspace: 'ws_f2',
+          sessionId: 'sess_recent',
+          agentId: 'main',
+          timestamp: now - 30 * 60_000,
+          tool: 'turn.failed',
+          argsPreview: '',
+          errorPreview: 'F2_TARGET_STREAM_ABORT',
+        },
+        timestamp: now - 30 * 60_000,
+        isLifecycle: true,
+      },
+      now,
+    );
+    for (let h = 181; h <= 580; h += 1) {
+      recordErrorSignatureInIndex(
+        index,
+        {
+          sig: targetSig,
+          timestamp: now - h * 3600_000,
+          isLifecycle: true,
+        },
+        now,
+      );
+    }
+
+    assert.ok(
+      Buffer.byteLength(JSON.stringify(index), 'utf8') > SOFT_MAX_INDEX_BYTES,
+      'F2 seed index must exceed SOFT_MAX_INDEX_BYTES before atomic write',
+    );
+    await writeIndexAtomic(indexPath, index, now);
+    const persistedStat = await stat(indexPath);
+    assert.ok(persistedStat.size <= SOFT_MAX_INDEX_BYTES);
+
+    const svc = errorPulseServiceForTests({ kikiHome, now: () => now });
+
+    // 168h window: 1/1 across summary, top_signatures, samples, and panel.
+    const summary168 = await svc.executeTool({ action: 'summary', windowHours: 168, toolFilter: 'turn.failed' });
+    assert.equal(summary168.totals.lifecycleErrors, 1);
+    assert.equal(summary168.topSignatures.find((s) => s.signatureId === targetSig.id)?.count, 1);
+    const samples168 = await svc.executeTool({ action: 'samples', windowHours: 168, signatureId: targetSig.id });
+    assert.equal(samples168.windowCount, 1);
+
+    // 720h (30d) window: MUST stay 401/401 across summary, top_signatures, samples, and panel (never truncated to 71!).
+    const summary720 = await svc.executeTool({ action: 'summary', windowHours: 720, toolFilter: 'turn.failed' });
+    assert.equal(summary720.totals.lifecycleErrors, 401);
+    assert.equal(summary720.topSignatures.find((s) => s.signatureId === targetSig.id)?.count, 401);
+    const top720 = await svc.executeTool({ action: 'top_signatures', windowHours: 720, toolFilter: 'turn.failed' });
+    assert.equal(top720.signatures.find((s) => s.signatureId === targetSig.id)?.count, 401);
+    const samples720 = await svc.executeTool({ action: 'samples', windowHours: 720, signatureId: targetSig.id });
+    assert.equal(samples720.windowCount, 401);
+    const panel720 = await svc.handlePanel('state', { windowHours: 720, toolFilter: 'turn.failed' });
+    assert.equal(panel720.totals.lifecycleErrors, 401);
+    assert.equal(panel720.topSignatures.find((s) => s.signatureId === targetSig.id)?.count, 401);
+  });
+});
+
+test('Defect B / F3: symmetrically deduplicates paired subagent.failed and task.terminated(kind=agent) in both orders, across ticks/restarts, without dropping orphans', async () => {
+  await withTempHome(async (kikiHome) => {
+    const now = Date.UTC(2026, 11, 24, 10, 30, 0);
+    const dir = path.join(kikiHome, 'sessions', 'ws_sub', 'session_sub', 'agents', 'main');
+    await mkdir(dir, { recursive: true });
+    const wirePath = path.join(dir, 'wire.jsonl');
+
+    // Tick 1 lines:
+    // 1) Forward pair [subagent.failed, task.terminated] (same taskId, same tick) -> 1 subagent.failed
+    // 2) Reverse pair [task.terminated, subagent.failed] (same taskId, same tick, promoteAgent fork order) -> 1 subagent.failed
+    // 3) Forward cross-tick half 1: subagent.failed (taskId=agent-cross-fwd) -> 1 subagent.failed
+    // 4) Reverse cross-restart half 1: task.terminated (taskId=agent-cross-rev) -> 1 subagent.failed
+    // 5) Orphan task.terminated (kind=agent, timed_out, no pair) -> 1 subagent.failed
+    // 6) Orphan task.terminated (kind=agent, failed, no taskId) -> 1 subagent.failed
+    // 7) Killed task.terminated (kind=agent, status=killed) -> 0 (not failure)
+    // 8) Non-agent task.terminated (kind=shell, failed) -> 1 task.failed
+    const tick1Lines = [
+      JSON.stringify({
+        type: 'subagent.failed',
+        subagentId: 'agent-52',
+        error: 'Upstream 502 gateway failure during subagent step',
+        taskId: 'agent-q0flzmd2',
+        time: now - 5000,
+      }),
+      JSON.stringify({
+        type: 'task.terminated',
+        info: {
+          taskId: 'agent-q0flzmd2',
+          description: 'Run subagent worker',
+          status: 'failed',
+          kind: 'agent',
+        },
+        time: now - 4990,
+      }),
+      JSON.stringify({
+        type: 'task.terminated',
+        info: {
+          taskId: 'agent-rev-same',
+          description: 'Forked branch failure',
+          status: 'failed',
+          kind: 'agent',
+        },
+        time: now - 4500,
+      }),
+      JSON.stringify({
+        type: 'subagent.failed',
+        subagentId: 'branch-2',
+        error: 'upstream rejected',
+        taskId: 'agent-rev-same',
+        time: now - 4500,
+      }),
+      JSON.stringify({
+        type: 'context.append_loop_event',
+        time: now - 4000,
+        event: {
+          type: 'subagent.failed',
+          subagentId: 'agent-53',
+          error: 'Cross-tick subagent stream reset',
+          taskId: 'agent-cross-fwd',
+        },
+      }),
+      JSON.stringify({
+        type: 'task.terminated',
+        info: {
+          taskId: 'agent-cross-rev',
+          description: 'Cross-restart branch terminated first',
+          status: 'failed',
+          kind: 'agent',
+        },
+        time: now - 3500,
+      }),
+      JSON.stringify({
+        type: 'task.terminated',
+        info: {
+          taskId: 'agent-orphan-timeout',
+          description: 'Orphan agent timeout without subagent.failed',
+          status: 'timed_out',
+          kind: 'agent',
+        },
+        time: now - 3000,
+      }),
+      JSON.stringify({
+        type: 'task.terminated',
+        info: {
+          description: 'Agent failure without taskId',
+          status: 'failed',
+          kind: 'agent',
+        },
+        time: now - 2500,
+      }),
+      JSON.stringify({
+        type: 'task.terminated',
+        info: {
+          taskId: 'agent-killed-1',
+          description: 'User stopped subagent',
+          status: 'killed',
+          kind: 'agent',
+        },
+        time: now - 2200,
+      }),
+      JSON.stringify({
+        type: 'task.terminated',
+        info: {
+          taskId: 'shell-job-1',
+          command: 'npm run build',
+          status: 'failed',
+          kind: 'shell',
+        },
+        time: now - 2000,
+      }),
+    ];
+    await writeFile(wirePath, `${tick1Lines.join('\n')}\n`, 'utf8');
+
+    const svc = errorPulseServiceForTests({ kikiHome, now: () => now });
+    const res1 = await svc.executeTool({ action: 'scan_now', windowHours: 24 });
+
+    // Expected subagent.failed = 6 (#1..#6), task.failed = 1 (#8), killed = 0 (#7)
+    const subFail1 = res1.lifecycleFailures.find((item) => item.type === 'subagent.failed');
+    const taskFail1 = res1.lifecycleFailures.find((item) => item.type === 'task.failed');
+    assert.equal(subFail1?.count, 6, `Expected 6 subagent.failed in tick 1, got ${JSON.stringify(res1.lifecycleFailures)}`);
+    assert.equal(taskFail1?.count, 1);
+    assert.equal(res1.totals.lifecycleErrors, 7);
+    assert.equal(
+      res1.topSignatures.some((s) => s.signature.includes('Upstream 502 gateway failure')),
+      true,
+    );
+
+    // Tick 2 via a brand-new service instance (simulating process restart):
+    // Append paired halves for BOTH agent-cross-fwd (forward) and agent-cross-rev (reverse),
+    // PLUS one independent turn.failed as a positive proof that Tick 2 actually consumed the appended bytes!
+    const tick2Append = [
+      JSON.stringify({
+        type: 'context.append_loop_event',
+        time: now - 1000,
+        event: {
+          type: 'task.terminated',
+          info: {
+            taskId: 'agent-cross-fwd',
+            description: 'Cross-tick subagent worker',
+            status: 'failed',
+            kind: 'agent',
+          },
+        },
+      }),
+      JSON.stringify({
+        type: 'subagent.failed',
+        subagentId: 'branch-3',
+        error: 'Cross-restart delayed subagent.failed after task.terminated',
+        taskId: 'agent-cross-rev',
+        time: now - 950,
+      }),
+      JSON.stringify({
+        type: 'turn.failed',
+        message: 'TICK2_POSITIVE_CONTROL_TURN_FAIL',
+        time: now - 900,
+      }),
+    ].join('\n') + '\n';
+    await appendFile(wirePath, tick2Append, 'utf8');
+
+    const restartedSvc = errorPulseServiceForTests({ kikiHome, now: () => now });
+    const res2 = await restartedSvc.executeTool({ action: 'scan_now', windowHours: 24 });
+    assert.equal(res2.filesScanned, 1);
+    assert.equal(res2.bytesRead, Buffer.byteLength(tick2Append, 'utf8'));
+    assert.equal(res2.lifecycleFailures.find((item) => item.type === 'subagent.failed')?.count, 6);
+    assert.equal(res2.lifecycleFailures.find((item) => item.type === 'turn.failed')?.count, 1);
+    assert.equal(res2.totals.lifecycleErrors, 8);
+
+    // Verify accountedSubagentTasks in persisted tailState is bounded at 32 entries even after 45 unmatched subagent.failed lines.
+    const burstUnmatched = [];
+    for (let i = 0; i < 45; i += 1) {
+      burstUnmatched.push(
+        JSON.stringify({
+          type: 'subagent.failed',
+          subagentId: `agent-burst-${i}`,
+          error: 'Unmatched subagent failure',
+          taskId: `agent-unmatched-${i}`,
+          time: now - 500 + i,
+        }),
+      );
+    }
+    await appendFile(wirePath, `${burstUnmatched.join('\n')}\n`, 'utf8');
+    await restartedSvc.executeTool({ action: 'scan_now', windowHours: 24 });
+    const indexPath = path.join(kikiHome, 'plugins', 'data', 'kiki-error-pulse', 'index-v1.json');
+    const persisted = JSON.parse(await readFile(indexPath, 'utf8'));
+    const savedTasks = persisted.files['ws_sub/session_sub/agents/main/wire.jsonl']?.tailState?.accountedSubagentTasks;
+    assert.ok(Array.isArray(savedTasks));
+    assert.equal(savedTasks.length, 32);
+    assert.equal(savedTasks[savedTasks.length - 1], 'agent-unmatched-44');
+  });
+});
+
+test('Defect C / F4: loadIndex detects external writes, deletions, and mid-scan external writes during no-write interval scans', async () => {
+  await withTempHome(async (kikiHome) => {
+    const now = Date.UTC(2026, 11, 24, 10, 30, 0);
+    const dir = path.join(kikiHome, 'sessions', 'ws_cache', 'session_cache', 'agents', 'main');
+    await mkdir(dir, { recursive: true });
+    const wirePath = path.join(dir, 'wire.jsonl');
+
+    await writeFile(
+      wirePath,
+      `${loopToolCall('c1', 'Read', { path: 'a.txt' }, now - 4000)}\n${loopToolResult(
+        'c1',
+        { isError: true, output: '<system>ERROR: Tool execution failed.</system>\nCACHE_INITIAL_ERROR' },
+        now - 3900,
+      )}\n`,
+      'utf8',
+    );
+
+    let injectMidScanExternalWrite = false;
+    let midScanTriggered = false;
+    const svcExternalWriter = errorPulseServiceForTests({ kikiHome, now: () => now });
+    const svcReader = errorPulseServiceForTests({
+      kikiHome,
+      now: () => now,
+      readdir: async (targetDir, opts) => {
+        const entries = await readdir(targetDir, opts);
+        if (injectMidScanExternalWrite && !midScanTriggered && targetDir.endsWith('ws_cache')) {
+          midScanTriggered = true;
+          // While svcReader is mid-scan on an empty interval tick, an external writer adds a new session & updates index-v1.json.
+          const extDir = path.join(kikiHome, 'sessions', 'ws_cache', 'session_external_mid', 'agents', 'main');
+          await mkdir(extDir, { recursive: true });
+          await writeFile(
+            path.join(extDir, 'wire.jsonl'),
+            `${loopToolCall('mid_1', 'Read', { path: 'mid.txt' }, now - 500)}\n${loopToolResult(
+              'mid_1',
+              { isError: true, output: '<system>ERROR: Tool execution failed.</system>\nMID_SCAN_EXTERNAL_ERROR' },
+              now - 450,
+            )}\n`,
+            'utf8',
+          );
+          const midExt = await svcExternalWriter.executeTool({ action: 'scan_now', windowHours: 24 });
+          assert.equal(midExt.totals.errors, 3);
+        }
+        return entries;
+      },
+    });
+
+    // 1. Initial scan by reader populates svcReader.cachedIndex.
+    const initScan = await svcReader.executeTool({ action: 'scan_now', windowHours: 24 });
+    assert.equal(initScan.totals.errors, 1);
+
+    const cachedSummary = await svcReader.executeTool({ action: 'summary', windowHours: 24 });
+    assert.equal(cachedSummary.indexed, true);
+    assert.equal(cachedSummary.totals.errors, 1);
+
+    // Unchanged file on disk must hit memory cache (same object identity).
+    const hitA = await svcReader.loadIndex();
+    const hitB = await svcReader.loadIndex();
+    assert.equal(hitA.index, hitB.index);
+
+    // 2. Sequential external write -> reader summary immediately observes updated index on disk.
+    await appendFile(
+      wirePath,
+      `${loopToolCall('c2', 'Read', { path: 'b.txt' }, now - 1000)}\n${loopToolResult(
+        'c2',
+        { isError: true, output: '<system>ERROR: Tool execution failed.</system>\nCACHE_EXTERNAL_NEW_ERROR' },
+        now - 900,
+      )}\n`,
+      'utf8',
+    );
+    const extScan = await svcExternalWriter.executeTool({ action: 'scan_now', windowHours: 24 });
+    assert.equal(extScan.totals.errors, 2);
+
+    const refreshedSummary = await svcReader.executeTool({ action: 'summary', windowHours: 24 });
+    assert.equal(refreshedSummary.indexed, true);
+    assert.equal(refreshedSummary.totals.errors, 2);
+    assert.equal(
+      refreshedSummary.topSignatures.some((s) => s.signature.includes('CACHE_EXTERNAL_NEW_ERROR')),
+      true,
+    );
+
+    // 3. No-write interval scan with NO external write preserves memory cache hit.
+    const quietInterval = await svcReader.scanIncremental({ reason: 'interval' });
+    assert.equal(quietInterval.scan.filesScanned, 0);
+    const quietHitA = await svcReader.loadIndex();
+    const quietHitB = await svcReader.loadIndex();
+    assert.equal(quietHitA.index, quietHitB.index);
+
+    // 4. F4: External write occurs DURING a no-write interval scan -> reader must NOT stamp the new disk stat onto stale in-memory index!
+    injectMidScanExternalWrite = true;
+    const midInterval = await svcReader.scanIncremental({ reason: 'interval' });
+    assert.equal(midScanTriggered, true);
+    assert.equal(midInterval.scan.filesScanned, 0);
+
+    const afterMidWrite = await svcReader.executeTool({ action: 'summary', windowHours: 24 });
+    const coldReader = errorPulseServiceForTests({ kikiHome, now: () => now });
+    const coldSummary = await coldReader.executeTool({ action: 'summary', windowHours: 24 });
+    assert.equal(coldSummary.totals.errors, 3);
+    assert.equal(afterMidWrite.totals.errors, 3, 'First summary after no-write interval scan must observe mid-scan external write');
+    assert.equal(
+      afterMidWrite.topSignatures.some((s) => s.signature.includes('MID_SCAN_EXTERNAL_ERROR')),
+      true,
+    );
+
+    // 5. Delete index-v1.json externally -> reader MUST observe ENOENT and report indexed=false!
+    const indexPath = path.join(kikiHome, 'plugins', 'data', 'kiki-error-pulse', 'index-v1.json');
+    await rm(indexPath, { force: true });
+    const afterDelete = await svcReader.executeTool({ action: 'summary', windowHours: 24 });
+    assert.equal(afterDelete.indexed, false);
+    assert.equal(afterDelete.totals.errors, 0);
   });
 });
 
