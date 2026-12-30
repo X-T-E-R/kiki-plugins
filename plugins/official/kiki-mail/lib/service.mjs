@@ -10,12 +10,15 @@ import { bridgeFrom, forwardMailDigest, idleBridgeView, inspectIm, summaryText }
 import { resolveAuth, oauthStatus, startLoopbackAuthorization } from './oauth.mjs';
 import { connectionAccount, folderPath, mappedMailboxes } from './custom.mjs';
 import { contentBytes, parseMessage } from './parse.mjs';
+import { organizeImap, organizeRequest } from './organize.mjs';
 import { readAllowedAttachment, safeSegment, storageKey, writeInside } from './paths.mjs';
 import { publicPresets } from './providers.mjs';
 import { redactJson, redactText, secretValues } from './redact.mjs';
 import { sendSmtp } from './smtp.mjs';
 
 const PAGE_DEFAULT = 20;
+const ORGANIZE_PREVIEW_MS = 5 * 60_000;
+const ORGANIZE_PREVIEW_LIMIT = 100;
 // While Kiki is open, a dropped inbox watch keeps reconnecting. The delay doubles from
 // one second up to one minute, and a mailbox that opens resets it. Authentication, TLS,
 // and cancellation stop the loop. Closing aborts the wait immediately.
@@ -37,6 +40,8 @@ class MailService {
     this.oauthFlows = new Map();
     this.authFlights = new Map();
     this.draftCredentials = new Map();
+    this.organizePreviews = new Map();
+    this.organizeWrites = new Map();
     this.settingsQueue = Promise.resolve();
   }
 
@@ -58,6 +63,7 @@ class MailService {
     for (const flow of this.oauthFlows.values()) flow.cancel();
     this.oauthFlows.clear();
     this.draftCredentials.clear();
+    this.organizePreviews.clear();
     await this.stopWatchers();
   }
 
@@ -106,6 +112,7 @@ class MailService {
     if (name === 'MailAccount') return this.accountAction(args, context, allowSecrets);
     if (name === 'Mailbox') return this.boxAction(args, context);
     if (name === 'MailSend') return this.sendAction(args, context);
+    if (name === 'MailOrganize') return this.organizeAction(args, context);
     throw coded('unknown_action', 'Unknown mail tool.');
   }
 
@@ -496,6 +503,37 @@ class MailService {
     if (args.action === 'read') return this.readMessage(account, auth, args, context);
     if (args.action === 'attachment') return this.saveAttachment(account, auth, args, context);
     throw coded('unknown_action', 'Unknown mailbox action.');
+  }
+
+  async organizeAction(args, context) {
+    const state = this.stateOf(context);
+    const account = requireAccount(state, args.accountId);
+    if (!accountCapabilities(account).organize) {
+      throw coded('unsupported', 'Mail organization requires a direct IMAP account. Open Archiver and send-only accounts are unsupported.');
+    }
+    const request = organizeRequest(args);
+    const { dryRun, previewId } = args;
+    const key = JSON.stringify([account.id, account.user, account.imapHost, account.imapPort, account.imapSecure, request]);
+    let preview;
+    if (dryRun) {
+      if (previewId != null) throw coded('input_invalid', 'Do not supply previewId when previewing.');
+    } else {
+      preview = this.organizePreviews.get(previewId);
+      if (!preview || preview.expiresAt <= Date.now() || preview.key !== key) {
+        throw coded('preview_required', 'Use a fresh previewId for exactly this account, action, folder and UID list.');
+      }
+      // Consume before any await: concurrent calls and retries cannot use it twice.
+      this.organizePreviews.delete(previewId);
+    }
+    const auth = await this.auth(account, state.credentials[account.id], context);
+    const result = await withImap(account, auth, { signal: context.signal, reportWriteOutcomes: !dryRun },
+      (client) => organizeImap(client, account, request, context.signal, preview, this.organizeWrites));
+    if (!dryRun || !result.ok) return { accountId: account.id, ...result };
+    const id = randomUUID();
+    const expiresAt = Date.now() + ORGANIZE_PREVIEW_MS;
+    while (this.organizePreviews.size >= ORGANIZE_PREVIEW_LIMIT) this.organizePreviews.delete(this.organizePreviews.keys().next().value);
+    this.organizePreviews.set(id, { key, expiresAt, targetMailbox: result.targetMailbox });
+    return { accountId: account.id, ...result, previewId: id, expiresAt: new Date(expiresAt).toISOString() };
   }
 
   async readMessage(account, auth, args, context) {

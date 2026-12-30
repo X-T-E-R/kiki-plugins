@@ -7,10 +7,12 @@ export async function startFixture(spec = {}) {
     ...user,
     mailboxes: new Map(Object.entries(user.mailboxes ?? {}).map(([name, box]) => [name, {
       uidValidity: box.uidValidity,
+      uidNext: (box.messages.at(-1)?.uid ?? 0) + 1,
+      flags: box.flags ?? [],
       messages: box.messages.map((message) => ({ ...message, flags: new Set(message.flags ?? []) })),
     }])),
   }]));
-  const state = { users, smtpMessages: [], smtpData: 0, smtpAuthFailures: 0, imapSockets: 0, imapAccepts: 0, imapAuthCommands: 0, idling: 0, tokenRequests: 0, held: [], dropRemaining: spec.dropFirst ?? 0 };
+  const state = { users, smtpMessages: [], smtpData: 0, smtpAuthFailures: 0, imapSockets: 0, imapAccepts: 0, imapAuthCommands: 0, imapWrites: [], idling: 0, tokenRequests: 0, held: [], dropRemaining: spec.dropFirst ?? 0 };
   const sessions = new Set();
   const imap = net.createServer((socket) => {
     state.imapAccepts += 1;
@@ -55,7 +57,7 @@ export async function startFixture(spec = {}) {
     append(user, mailbox, raw, flags = []) {
       const account = users.get(user);
       const box = account.mailboxes.get(mailbox);
-      const uid = (box.messages.at(-1)?.uid ?? 0) + 1;
+      const uid = box.uidNext++;
       box.messages.push({ uid, flags: new Set(flags), raw: Buffer.isBuffer(raw) ? raw : Buffer.from(raw) });
       for (const session of sessions) {
         if (session.idle && session.user === user && session.selected === mailbox) session.send(`* ${box.messages.length} EXISTS\r\n`);
@@ -117,15 +119,17 @@ class ImapSession {
         }
         continue;
       }
+      const command = this.pending ? this.pending + line : line;
       const literal = /\{(\d+)\+?\}$/.exec(line);
-      if (literal && !line.includes('"')) {
-        this.pending = line.slice(0, literal.index).trimEnd();
+      if (literal) {
+        this.pending = command.slice(0, -literal[0].length).trimEnd();
         this.literalLength = Number(literal[1]);
         this.phase = 'literal';
-        if (!line.endsWith('+}' )) this.send('+ OK\r\n');
+        if (!line.endsWith('+}')) this.send('+ OK\r\n');
         continue;
       }
-      this.command(line);
+      this.pending = undefined;
+      this.command(command);
     }
   }
 
@@ -136,7 +140,8 @@ class ImapSession {
     const reply = (status, text) => this.send(`${tag} ${status} ${text}\r\n`);
     if (name === 'AUTHENTICATE' || name === 'LOGIN') this.state.imapAuthCommands += 1;
     if (name === 'CAPABILITY') {
-      this.send('* CAPABILITY IMAP4rev1 AUTH=PLAIN AUTH=XOAUTH2 IDLE ID\r\n');
+      const extensions = (this.spec.imapCapabilities ?? []).map((capability) => ` ${capability}`).join('');
+      this.send(`* CAPABILITY IMAP4rev1 AUTH=PLAIN AUTH=XOAUTH2 IDLE ID${extensions}\r\n`);
       reply('OK', 'CAPABILITY completed');
       return;
     }
@@ -161,8 +166,21 @@ class ImapSession {
       return;
     }
     if (!this.user) { reply('NO', 'Login required'); return; }
-    if (name === 'LIST') return this.list(tokens, reply);
-    if (name === 'SELECT' || name === 'EXAMINE') return this.select(tokens, reply);
+    if (name === 'LIST' || name === 'XLIST') return this.list(name, tokens, reply);
+    if (name === 'SELECT' || name === 'EXAMINE') return this.select(tokens, reply, name === 'EXAMINE');
+    if (name === 'CREATE') {
+      const path = decodeMailbox(tokens[0]);
+      const { mailboxes } = this.state.users.get(this.user);
+      this.state.imapWrites.push([name, path]);
+      if (mailboxes.has(path)) return reply('NO', '[ALREADYEXISTS] Folder exists');
+      mailboxes.set(path, { uidValidity: 100, uidNext: 1, flags: [], messages: [] });
+      return reply('OK', 'CREATE completed');
+    }
+    if (name === 'SUBSCRIBE') return reply('OK', 'SUBSCRIBE completed');
+    if (name === 'EXPUNGE') {
+      this.state.imapWrites.push([name]);
+      return reply('BAD', 'Unscoped EXPUNGE forbidden by fixture');
+    }
     if (name === 'UID') return this.uid(tokens, reply);
     if (name === 'SEARCH') return this.search(tokens, reply, false);
     if (name === 'FETCH') return this.fetch(tokens, reply, false);
@@ -205,43 +223,89 @@ class ImapSession {
     this.send(`${tag} OK AUTHENTICATE completed\r\n`);
   }
 
-  list(tokens, reply) {
-    const pattern = tokens.at(-1) ?? '';
+  list(command, tokens, reply) {
+    const pattern = tokens[1] ?? '';
     if (pattern === '') {
-      this.send('* LIST (\\Noselect) "/" ""\r\n');
-      reply('OK', 'LIST completed');
+      this.send(`* ${command} (\\Noselect) "/" ""\r\n`);
+      reply('OK', `${command} completed`);
       return;
     }
     const account = this.state.users.get(this.user);
-    for (const name of account.mailboxes.keys()) this.send(`* LIST (\\HasNoChildren) "/" ${quote(name)}\r\n`);
-    reply('OK', 'LIST completed');
+    for (const [name, box] of account.mailboxes) {
+      const wirePath = iconv.encode(name, 'utf-7-imap').toString('ascii');
+      this.send(`* ${command} (${['\\HasNoChildren', ...box.flags].join(' ')}) "/" ${quote(wirePath)}\r\n`);
+    }
+    reply('OK', `${command} completed`);
   }
 
-  select(tokens, reply) {
+  select(tokens, reply, readOnly) {
     const name = unquote(tokens[0] ?? '');
+    if (/[^\x00-\x7f]/.test(name)) return reply('BAD', 'Use modified UTF-7 for IMAP4rev1');
     const account = this.state.users.get(this.user);
     const box = findBox(account, name);
     if (!box) { reply('NO', 'Mailbox does not exist'); return; }
     this.selected = canonicalName(account, name);
-    const next = (box.messages.at(-1)?.uid ?? 0) + 1;
+    this.readOnly = readOnly;
     this.send(`* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)\r\n`);
     this.send(`* ${box.messages.length} EXISTS\r\n`);
     this.send(`* 0 RECENT\r\n`);
     this.send(`* OK [UIDVALIDITY ${box.uidValidity}] UIDs valid\r\n`);
-    this.send(`* OK [UIDNEXT ${next}] Predicted next UID\r\n`);
-    reply('OK', '[READ-WRITE] SELECT completed');
+    this.send(`* OK [UIDNEXT ${box.uidNext}] Predicted next UID\r\n`);
+    reply('OK', `[${readOnly ? 'READ-ONLY' : 'READ-WRITE'}] SELECT completed`);
   }
 
   uid(tokens, reply) {
     const nested = (tokens.shift() ?? '').toUpperCase();
     if (nested === 'SEARCH') return this.search(tokens, reply, true);
     if (nested === 'FETCH') return this.fetch(tokens, reply, true);
+    if (['STORE', 'MOVE', 'COPY', 'EXPUNGE'].includes(nested)) {
+      this.state.imapWrites.push([`UID ${nested}`, ...tokens]);
+      if (this.readOnly) return reply('NO', 'Mailbox is read-only');
+      const box = this.box();
+      if (!box) return reply('NO', 'Select a mailbox first');
+      const selected = selectMessages(box.messages, tokens[0], true);
+      if (nested === 'STORE') {
+        const remove = tokens[1].startsWith('-');
+        for (const { message } of selected) {
+          if (message.uid === this.spec.ignoreStoreUid) continue;
+          for (const flag of tokens.slice(2)) {
+            if (remove) message.flags.delete(flag);
+            else message.flags.add(flag);
+          }
+        }
+        return reply('OK', 'STORE completed');
+      }
+      if (nested !== 'MOVE' || !this.spec.imapCapabilities?.includes('MOVE')) return reply('BAD', 'Unsupported');
+      const target = findBox(this.state.users.get(this.user), tokens[1]);
+      if (!target) return reply('NO', '[TRYCREATE] Missing destination');
+      const move = () => {
+        if (Number(tokens[0]) === this.spec.ignoreMoveUid) return reply('OK', 'MOVE completed');
+        const copied = selected.map(({ message }) => ({ ...message, uid: target.uidNext++, flags: new Set(message.flags) }));
+        target.messages.push(...copied);
+        this.expunge(box, selected);
+        if (selected.some(({ message }) => message.uid === this.spec.dropAfterMoveUid)) return this.socket.destroy();
+        if (copied.length && !this.spec.omitCopyUid) {
+          this.send(`* OK [COPYUID ${target.uidValidity} ${selected.map(({ message }) => message.uid)} ${copied.map(({ uid }) => uid)}] Moved\r\n`);
+        }
+        return reply('OK', 'MOVE completed');
+      };
+      if (Number(tokens[0]) === this.spec.holdMoveUid) { this.state.held.push(move); return; }
+      return move();
+    }
     reply('BAD', 'Unknown UID command');
+  }
+
+  expunge(box, items) {
+    for (const { sequence } of items.slice().reverse()) {
+      box.messages.splice(sequence - 1, 1);
+      this.send(`* ${sequence} EXPUNGE\r\n`);
+    }
   }
 
   search(tokens, reply, uid) {
     const box = this.box();
     if (!box) { reply('NO', 'Select a mailbox first'); return; }
+    if (this.spec.rejectSearch) { reply('NO', '[BADCHARSET (US-ASCII)] Unsupported search character set'); return; }
     if (this.spec.holdSearch) {
       this.state.held.push(() => this.finishSearch(box, tokens, reply, uid));
       return;
@@ -250,7 +314,7 @@ class ImapSession {
   }
 
   finishSearch(box, tokens, reply, uid) {
-    const messages = filterMessages(box.messages, tokens);
+    const messages = filterMessages(box.messages, tokens, this.spec.ignoreFrom);
     const ids = messages.map((message, index) => uid ? message.uid : index + 1);
     this.send(`* SEARCH${ids.map((id) => ` ${id}`).join('')}\r\n`);
     reply('OK', 'SEARCH completed');
@@ -278,6 +342,7 @@ class ImapSession {
       reply('OK', 'FETCH completed');
     };
     if (this.spec.holdFetch) { this.state.held.push(run); return; }
+    if (this.spec.fetchDelayMs) { setTimeout(run, this.spec.fetchDelayMs).unref(); return; }
     run();
   }
 
@@ -384,7 +449,7 @@ class SmtpSession {
   }
 }
 
-function filterMessages(messages, tokens) {
+function filterMessages(messages, tokens, ignoreFrom) {
   let matched = messages.map((message, index) => ({ message, index }));
   for (let cursor = 0; cursor < tokens.length; cursor += 1) {
     const term = tokens[cursor].toUpperCase();
@@ -393,6 +458,7 @@ function filterMessages(messages, tokens) {
     if (term === 'SEEN') { matched = matched.filter((item) => item.message.flags.has('\\Seen')); continue; }
     if (['SUBJECT', 'FROM', 'BODY', 'TEXT', 'TO'].includes(term)) {
       const needle = String(tokens[++cursor] ?? '').toLowerCase();
+      if (term === 'FROM' && ignoreFrom) continue;
       matched = matched.filter((item) => headerValue(item.message.raw, term).toLowerCase().includes(needle) || (['BODY', 'TEXT'].includes(term) && item.message.raw.toString('utf8').toLowerCase().includes(needle)));
       continue;
     }

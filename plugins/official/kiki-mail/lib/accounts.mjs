@@ -53,6 +53,7 @@ export function accountCapabilities(account) {
     send: !archive,
     reply: !archive && !account.sendOnly,
     folders: !archive && !account.sendOnly,
+    organize: !archive && !account.sendOnly,
     sources: archive,
     unseen: !archive && !account.sendOnly,
     watch: !archive && !account.sendOnly,

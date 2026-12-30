@@ -1,6 +1,6 @@
 # Kiki Mail
 
-Read and send mail through direct IMAP and SMTP accounts, or read archived mail through Open Archiver. Keep passwords, tokens, and API keys in the Mail panel, not chat or tool arguments.
+Read and organize mail over direct IMAP, send through SMTP, or read archived mail through Open Archiver. Keep passwords, tokens, and API keys in the Mail panel, not chat or tool arguments.
 
 ## Install
 
@@ -49,7 +49,7 @@ Tokens are stored for that mailbox and refresh automatically, including refresh-
 
 ### Custom account declarations
 
-Under **Client identity, folders & declarations**, set IMAP ID `name`/`version`, map `sent`, `drafts`, `trash`, and `archive` to server paths, and add outgoing non-secret `X-` message headers. Folder listings show mapped roles; searches accept either a role or the exact server path. Mail does not move or append messages automatically.
+Under **Client identity, folders & declarations**, set IMAP ID `name`/`version`, map `sent`, `drafts`, `trash`, and `archive` to server paths, and add outgoing non-secret `X-` message headers. Folder listings show mapped roles; searches accept either a role or the exact server path. The archive and trash mappings also set the default destinations for those MailOrganize actions.
 
 Hooks are removable declarations with two allowed actions:
 
@@ -70,9 +70,9 @@ The tools are `plugin__kiki_mail__MailAccount`, `plugin__kiki_mail__Mailbox`, an
 
 `Mailbox` without `accountId` uses the default reader. For Open Archiver, use `sources` to list ingestion sources, `search` to find mail across the archive, `read` to load a hit, and `attachment` to save an attachment. Search can use `sourceIds` and `mailboxes` arrays; `mailboxes` means the archived mailbox owner, not an IMAP folder. Without filters, search spans all sources. Reuse the result's `nextCursor` as `cursor` with the same account, page size, and search filters.
 
-Read an Open Archiver hit with its `accountId` and `archiveId`, then save an attachment with the same IDs and the `attachmentId` returned by `read`. Attachment IDs identify either an EML MIME part (`eml:<partId>`) or an Open Archiver stored record (`stored:<recordId>`). Open Archiver identities use `archiveId`, never an IMAP UID or UIDVALIDITY. The Open Archiver account in Mail exposes no folders, unseen status, sending, replying, or inbox watch. These operations do not fall back to a direct account; select a direct account for them.
+Read an Open Archiver hit with its `accountId` and `archiveId`, then save an attachment with the same IDs and the `attachmentId` returned by `read`. Attachment IDs identify either an EML MIME part (`eml:<partId>`) or an Open Archiver stored record (`stored:<recordId>`). Open Archiver identities use `archiveId`, never an IMAP UID or UIDVALIDITY. The Open Archiver account in Mail exposes no folders, message organization, unseen status, sending, replying, or inbox watch. These operations do not fall back to a direct account; select a direct account for them.
 
-For direct IMAP, **Folders**, **Search**, **Read**, and **Save attachment** use the chosen account. Search returns one page of up to 100 messages; pass `cursor` for the next page. Identify a direct message by account, folder, UIDVALIDITY, and UID together. After UIDVALIDITY changes, do not reuse the old identity. Direct replies require that direct IMAP identity; an Open Archiver hit is not a reply identity.
+For direct IMAP, **Folders**, **Search**, **Read**, and **Save attachment** use the chosen account. Search returns one page of up to 100 messages; pass `cursor` for the next page. Use the separate `from` parameter for a sender filter. A full address must match the message's From address; otherwise the filter matches part of a name or address. Mail verifies candidates before paginating, even if the IMAP server returns unfiltered results. Each sender scan checks up to 500 server candidates, fetching at most 50 envelopes at a time. It finishes the current batch before stopping at the six-second scan budget; the regular IMAP timeout still applies to a stalled connection. When `scanIncomplete` is `true`, pass `nextCursor` back as `cursor` with the same filters, even if `messages` is empty. This cursor resumes after the last checked candidate without skipping unexamined mail. A server-rejected search returns `imap_search_rejected`, not an empty page. Identify a direct message by account, folder, UIDVALIDITY, and UID together. After UIDVALIDITY changes, do not reuse the old identity. Direct replies require that direct IMAP identity; an Open Archiver hit is not a reply identity.
 
 Inline message text or HTML can be a preview. When `textComplete` or `htmlComplete` is false, use `textPath` or `htmlPath` for the complete body. Attachments are saved only when requested, under the plugin data directory; use the returned `path` for the complete attachment.
 
@@ -81,6 +81,37 @@ Inline message text or HTML can be a preview. When `textComplete` or `htmlComple
 Inbox watch is off until both **Watch while Kiki is open** and **Watch this inbox** are enabled. Watch runs only for a direct mailbox while the plugin is active; after a dropped connection it retries from one second, doubling up to one minute, and resets after the mailbox opens. A failed login or STARTTLS stops watch; close, cancellation, or switching it off stops it immediately. Mail is never forwarded or answered automatically.
 
 Notification forwarding is also off until enabled for a direct mailbox and a listed notification channel is chosen. It targets that channel, not this chat or a Kiki session; Mail does not store channel credentials. A short preview is optional. If a route changes, ask the user to choose a listed channel again. Do not retry an `accepted` or `unknown` notification under a new idempotency key, or substitute another channel. If the host has no notification bridge or outbound is not ready, report that status; mail still works.
+
+## Organize a direct mailbox
+
+`plugin__kiki_mail__MailOrganize` changes IMAP state, independently of `MailSend`. Choose an explicit direct `accountId`. Open Archiver and send-only accounts are unsupported. Use a single source folder and 1–50 distinct UIDs per batch, all from the same `Mailbox.search` result identity (`mailbox`, `uidValidity`, and `uid`). Pass UIDs and UIDVALIDITY as strings. Use the exact server path, not an account folder role.
+
+1. Preview with `dryRun: true`. No IMAP changes occur. `results` contains the messages with their sender, subject, original folder, and destination. A successful preview returns `previewId`.
+2. Confirm the intended messages and destination. Repeat the same arguments with `dryRun: false` and the returned `previewId`. The ID expires after five minutes, or when the plugin restarts, and can be used only once. Mail rechecks UIDVALIDITY before any write; if it changed, the entire batch is refused.
+
+| Action | Additional parameters |
+| --- | --- |
+| `markRead`, `markUnread` | `uidValidity`, `uids` |
+| `move` | `uidValidity`, `uids`, exact `targetMailbox` |
+| `archive` | `uidValidity`, `uids`; optional exact `targetMailbox` |
+| `trash` | `uidValidity`, `uids` |
+| `createFolder` | `mailbox` is the new path; omit all message and target fields |
+
+For example, preview moving two messages:
+
+```json
+{"action":"move","accountId":"work","mailbox":"INBOX","uidValidity":"482","uids":["700","701"],"targetMailbox":"Projects","dryRun":true}
+```
+
+Archive uses the explicit destination, the account's `archive` mapping, or a server-advertised `\Archive`, in that order. It rejects Trash, Junk, and the account's configured trash folder, including if those roles change after preview. Trash uses the account's `trash` mapping or the server's `\Trash` flag. Missing, invalid, or ambiguous destinations are errors. Set the relevant mapping, pass `targetMailbox` for archive, or use `move` with a verified path for an intentional move.
+
+On Gmail, archiving from `INBOX` without an explicit or advertised archive uses the server's `\All` (All Mail). Gmail treats folders as label views: this removes the Inbox label, keeps the message in All Mail, and does not create an Archive label. To return it to the Inbox, use the All Mail identity and `move` to `INBOX` to restore the Inbox label. The message still appears in All Mail. Moving between other Gmail folders can change label membership.
+
+Move, archive, and trash require native `UID MOVE`. A server with UIDPLUS alone is refused; Mail never issues a copy/delete fallback or an expunge command. It has no permanent-delete action. Mail retention policies still apply to messages moved to Trash.
+
+Check each item in `results`. `succeeded` for flags requires reading back the requested flag on the same UID. A confirmed move returns the server's `COPYUID` as `targetUid` and `targetUidValidity`; use those with `targetMailbox` for a fresh preview to move it back. If the server acknowledges a move without `COPYUID`, Mail rechecks the original UID and reports `unknown`: even if the source UID is gone, another client could have removed it. `not_found` means the UID was already absent before writing. On an unknown write, Mail stops and marks the remaining items `not_attempted`.
+
+`organize_in_progress` and `organize_outcome_unknown` block new writes to the same message identity for the life of the plugin process, even with a different action or preview ID. For an in-progress write, wait for its result. If the outcome is unknown, inspect the original folder and the prior destination with `Mailbox`, or check the current read/unread flag. Use the mail provider to resolve any remaining discrepancy. A restart clears the block and old previews; it does not establish what the server did. Do not replay the operation without reconciling first.
 
 ## Move direct readers to Open Archiver
 
@@ -101,3 +132,7 @@ If `migrate` reports `migration_source_rejected`, OA returned a recognized conne
 `restore --plan <plan-id>` restores the selected direct accounts' prior Send-only settings and the permit's original default reader. It does not delete Open Archiver sources.
 
 Repository checks use local fixtures. Live source migration and cutover are separate authorized operator actions.
+
+## Changes
+
+- **0.3.4:** Added previewed batch IMAP organization, folder creation, and server-issued destination identities for moves. Direct IMAP sender search now verifies `From` before paging.

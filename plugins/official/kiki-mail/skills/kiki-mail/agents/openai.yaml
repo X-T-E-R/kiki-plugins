@@ -1,4 +1,4 @@
 interface:
   display_name: "Kiki Mail"
-  short_description: "Read archived or direct mail and send safely"
-  default_prompt: "Use $kiki-mail to read archived or direct mail, save attachments, or send through a configured SMTP account."
+  short_description: "Read, organize, and send mail"
+  default_prompt: "Use $kiki-mail to read archived or direct mail, preview direct mailbox changes, save attachments, or send through a configured SMTP account."

@@ -537,8 +537,8 @@
       "id": "kiki-mail",
       "tier": "official",
       "displayName": "Mail",
-      "version": "0.3.3",
-      "description": "Search mail across Open Archiver sources, or read and send through your IMAP and SMTP accounts.",
+      "version": "0.3.4",
+      "description": "Search mail across Open Archiver sources, read and organize mail over direct IMAP, or send through SMTP.",
       "keywords": [
         "mail",
         "archive",
