@@ -862,7 +862,7 @@ pre {
     <div class="row" id="paginationBar">
       <button id="prevPage" class="quiet" type="button" disabled data-i18n="prevPageBtn">Previous page</button>
       <button id="nextPage" class="quiet" type="button" disabled data-i18n="nextPageBtn">Next page</button>
-      <span id="pageStatus" class="note" style="margin:0"></span>
+      <span id="pageStatus" class="note" role="status" style="margin:0"></span>
       <input id="quickFilter" style="max-width:240px;margin-left:auto" spellcheck="false" autocomplete="off" placeholder="Filter loaded messages…">
     </div>
 
@@ -1532,6 +1532,7 @@ pre {
       secretLeaveBlankHint: '. Leave secret fields blank to keep it.',
       itemsCount: 'item(s)',
       moreAvailable: ' · more available',
+      scanIncomplete: 'Search incomplete. Use Next to continue.',
       unreadBadge: 'Unread',
       imLoading: 'Notification channels load when you open this panel.',
       imUnsupported: 'IM bridge is unsupported on this Kiki. Mail works without it.',
@@ -1646,6 +1647,7 @@ pre {
       secretLeaveBlankHint: '。留空则保留已有密钥。',
       itemsCount: '封邮件',
       moreAvailable: ' · 还有更多',
+      scanIncomplete: '尚未搜完。点击下一页继续。',
       unreadBadge: '未读',
       imLoading: '面板打开时正在加载通知渠道。',
       imUnsupported: '当前 Kiki 环境未启用 IM 桥接，邮件收发不受影响。',
@@ -2714,8 +2716,10 @@ pre {
     if (el('prevPage')) el('prevPage').disabled = cursorStack.length === 0;
     if (el('nextPage')) el('nextPage').disabled = !nextCursor;
     if (el('pageStatus')) {
-      el('pageStatus').textContent = currentMessages.length
-        ? `${archive ? '' : `${text('mailbox') || 'INBOX'} · `}${currentMessages.length} ${tr('itemsCount')}${nextCursor ? tr('moreAvailable') : ''}` : '';
+      const count = currentMessages.length ? `${archive ? '' : `${text('mailbox') || 'INBOX'} · `}${currentMessages.length} ${tr('itemsCount')}` : '';
+      el('pageStatus').textContent = currentMessages.scanIncomplete
+        ? [count, tr('scanIncomplete')].filter(Boolean).join(' · ')
+        : count && nextCursor ? count + tr('moreAvailable') : count;
     }
     if (!host) return;
     if (!canDom() || typeof host.replaceChildren !== 'function') {
@@ -2724,6 +2728,7 @@ pre {
     }
     host.replaceChildren();
     if (visibleList.length === 0) {
+      if (currentMessages.scanIncomplete && !currentMessages.length) return;
       const empty = document.createElement('p');
       empty.className = 'note';
       empty.style?.setProperty?.('padding', '12px');
@@ -3361,6 +3366,7 @@ pre {
       if (resolvedMailbox !== guard.args.mailbox) el('mailbox').value = resolvedMailbox;
       currentMessages = archiveView() ? result.messages : result.messages.map((item) => ({ ...item, accountId: guard.args.accountId, mailbox: resolvedMailbox }));
       currentMessages.nextCursor = result.nextCursor || null;
+      currentMessages.scanIncomplete = result.scanIncomplete === true;
       mailboxSummaryKind = 'messages';
       renderMessages(result.nextCursor);
       syncMailboxSummary();
@@ -3373,7 +3379,8 @@ pre {
     el('nextPage').onclick = async () => {
       const next = currentMessages.nextCursor;
       if (!next) return;
-      cursorStack.push(text('cursor'));
+      const current = text('cursor');
+      if (String(next) !== current) cursorStack.push(current);
       el('cursor').value = String(next);
       await el('search').onclick();
     };

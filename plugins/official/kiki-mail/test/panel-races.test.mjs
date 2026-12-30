@@ -101,6 +101,24 @@ test('newest search wins, mailbox changes reject stale errors, and unsaved id ed
   assert.equal(h.get('messageView').hidden, true);
 });
 
+test('an incomplete sender scan shows continuation even when the page contains no matches', async () => {
+  const h = harness(script); await h.init();
+  h.get('fromQuery').value = 'hr@example.test';
+  const search = h.get('search').onclick();
+  h.reply(h.last(), { ok: true, uidValidity: '7', messages: [], nextCursor: '4', scanIncomplete: true }); await search;
+  assert.match(h.get('pageStatus').textContent, /Search incomplete/);
+  assert.equal(h.get('messageList').children.length, 0);
+  assert.equal(h.get('nextPage').disabled, false);
+  h.present('zh-CN');
+  assert.match(h.get('pageStatus').textContent, /尚未搜完/);
+  const next = h.get('nextPage').onclick();
+  assert.equal(h.last().args.cursor, '4');
+  assert.equal(h.last().args.from, 'hr@example.test');
+  h.reply(h.last(), { ok: true, uidValidity: '7', messages: [{ uid: '3', subject: 'Match' }], scanIncomplete: false }); await next;
+  assert.equal(h.get('nextPage').disabled, true);
+  assert.doesNotMatch(h.get('pageStatus').textContent, /尚未搜完/);
+});
+
 test('presentation updates localize dynamic states without exposing protocol ids or translating server errors', async () => {
   const views = [
     [null, 'Notification channels load', '正在加载通知渠道'],

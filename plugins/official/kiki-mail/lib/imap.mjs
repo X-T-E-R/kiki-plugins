@@ -3,6 +3,10 @@ import { normalizeId } from './identity.mjs';
 import { ImapFlow } from './runtime.mjs';
 import { connectionAccount } from './custom.mjs';
 
+const FROM_SCAN_LIMIT = 500;
+const FROM_SCAN_MS = 6_000;
+const FROM_SCAN_CHUNK = 50;
+
 export async function withImap(account, auth, options, fn) {
   account = connectionAccount(account);
   const client = (options.createClient ?? defaultClient)(account, auth);
@@ -25,7 +29,8 @@ export async function withImap(account, auth, options, fn) {
       throw coded('tls_required', 'The IMAP server did not negotiate TLS. The password was not left on a clear connection.');
     }
     const result = await fn(client);
-    if (lastError) throw lastError;
+    // A write callback reports the outcome of each command, including a dropped connection.
+    if (lastError && !options.reportWriteOutcomes) throw lastError;
     return result;
   } catch (error) {
     const cause = error ?? lastError;
@@ -75,31 +80,58 @@ export async function listMailboxes(client) {
 }
 
 export async function searchPage(client, mailbox, query, page) {
-  const box = await client.mailboxOpen(mailbox);
+  const box = await client.mailboxOpen(mailbox, { readOnly: true });
   const uidValidity = normalizeId(box.uidValidity);
   const criteria = compileCriteria(query);
   const found = await client.search(criteria, { uid: true });
-  const uids = (Array.isArray(found) ? found : []).map((uid) => normalizeId(uid));
+  if (!Array.isArray(found)) {
+    if (client.usable === false) throw coded('disconnected', 'The IMAP connection closed before the search completed.');
+    throw coded('imap_search_rejected', 'The IMAP server rejected the search. Try simpler terms or a character set it supports; this is not an empty result.');
+  }
+  const uids = found.map((uid) => normalizeId(uid));
   uids.sort((left, right) => compareUid(right, left));
   const cursor = page.cursor ? normalizeId(page.cursor) : '';
   const filtered = cursor ? uids.filter((uid) => compareUid(uid, cursor) < 0) : uids;
-  const limit = page.limit;
-  const slice = filtered.slice(0, limit);
-  const messages = [];
-  if (slice.length) {
-    const range = slice.slice().sort((left, right) => compareUid(left, right)).join(',');
-    for await (const item of client.fetch(range, { uid: true, flags: true, envelope: true, size: true, internalDate: true }, { uid: true })) {
-      messages.push(summarize(mailbox, uidValidity, item));
-    }
-    const order = new Map(slice.map((uid, index) => [uid, index]));
-    messages.sort((left, right) => order.get(left.uid) - order.get(right.uid));
+  const { limit } = page;
+  if (!query.from) {
+    const slice = filtered.slice(0, limit);
+    const items = await fetchSummaries(client, slice);
+    return {
+      mailbox,
+      uidValidity,
+      messages: [...items.values()].map((item) => summarize(mailbox, uidValidity, item)),
+      nextCursor: filtered.length > limit ? slice.at(-1) : null,
+    };
   }
-  return {
-    mailbox,
-    uidValidity,
-    messages,
-    nextCursor: filtered.length > limit ? slice.at(-1) : null,
-  };
+
+  const pageResult = await scanFrom(client, filtered, query.from.toLowerCase(), limit);
+  return { ...pageResult, mailbox, uidValidity, messages: pageResult.messages.map((item) => summarize(mailbox, uidValidity, item)) };
+}
+
+async function scanFrom(client, candidates, sender, limit) {
+  const exactAddress = /^[^\s<>@]+@[^\s<>@]+$/.test(sender);
+  const messages = [];
+  const scanLimit = Math.min(candidates.length, FROM_SCAN_LIMIT);
+  const deadline = performance.now() + FROM_SCAN_MS;
+  let scanned = 0;
+  while (scanned < scanLimit) {
+    const chunk = candidates.slice(scanned, Math.min(scanLimit, scanned + FROM_SCAN_CHUNK));
+    const items = await fetchSummaries(client, chunk);
+    scanned += chunk.length;
+    for (const item of items.values()) {
+      const matches = item.envelope?.from?.some(({ address, name }) => exactAddress
+        ? address?.toLowerCase() === sender
+        : address?.toLowerCase().includes(sender) || name?.toLowerCase().includes(sender));
+      if (!matches) continue;
+      if (messages.length === limit) return { messages, nextCursor: normalizeId(messages.at(-1).uid), scanIncomplete: false };
+      messages.push(item);
+    }
+    // Stop between complete FETCH batches, never in the middle of one. An
+    // incomplete page always advances past checked candidates, even if empty.
+    if (performance.now() >= deadline) break;
+  }
+  if (scanned === candidates.length) return { messages, nextCursor: null, scanIncomplete: false };
+  return { messages, nextCursor: candidates[scanned - 1], scanIncomplete: true };
 }
 
 export async function readSource(client, mailbox, identity) {
@@ -125,7 +157,19 @@ export function compileCriteria(query = {}) {
   return criteria;
 }
 
-function summarize(mailbox, uidValidity, item) {
+export async function fetchSummaries(client, uids) {
+  const items = new Map();
+  if (!uids.length) return items;
+  const range = uids.slice().sort(compareUid).join(',');
+  const requested = new Set(uids);
+  for await (const item of client.fetch(range, { uid: true, flags: true, envelope: true, size: true, internalDate: true }, { uid: true })) {
+    const uid = normalizeId(item.uid);
+    if (requested.has(uid)) items.set(uid, item);
+  }
+  return new Map(uids.filter((uid) => items.has(uid)).map((uid) => [uid, items.get(uid)]));
+}
+
+export function summarize(mailbox, uidValidity, item) {
   const envelope = item.envelope ?? {};
   return {
     mailbox,

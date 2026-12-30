@@ -1,17 +1,17 @@
 {
   "name": "kiki-mail",
-  "version": "0.3.3",
-  "description": "Search archived mail across sources in Open Archiver, or read and send through direct IMAP and SMTP accounts.",
+  "version": "0.3.4",
+  "description": "Search archived mail in Open Archiver, read or organize mail over direct IMAP, and send through SMTP.",
   "license": "MIT",
   "icon": "./icon.svg",
   "skills": "./skills/",
   "interface": {
     "displayName": "Mail",
-    "shortDescription": "Archive search and direct IMAP / SMTP mail",
+    "shortDescription": "Archive search, IMAP organization, and SMTP mail",
     "localization": {
       "zh-CN": {
         "displayName": "邮件",
-        "shortDescription": "搜索归档邮件，也可通过 IMAP / SMTP 收发邮件"
+        "shortDescription": "搜索归档邮件，通过 IMAP 读信和整理，使用 SMTP 发信"
       }
     }
   },
@@ -316,7 +316,8 @@
               "type": "string"
             },
             "from": {
-              "type": "string"
+              "type": "string",
+              "description": "Sender filter. Direct IMAP verifies the From address or name. scanIncomplete means follow nextCursor even if the page is empty. A rejected search is an error."
             },
             "unseen": {
               "type": "boolean",
@@ -375,6 +376,64 @@
             "kind": "all"
           }
         ],
+        "disclosure": "deferred"
+      },
+      {
+        "schemaVersion": 1,
+        "name": "MailOrganize",
+        "description": "Preview or change a direct IMAP mailbox: mark read/unread, move, archive, move to Trash, or create a folder. Moves require native UID MOVE. Use exact folder and message IDs from Mailbox; 1–50 UIDs from one folder per call. Preview and show the target and messages before execution. Writes to a UID with an in-progress or unknown outcome are blocked; use Mailbox to reconcile. No permanent delete or SMTP send. Open Archiver and send-only accounts are unsupported.",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": ["markRead", "markUnread", "move", "archive", "trash", "createFolder"]
+            },
+            "accountId": {
+              "type": "string",
+              "description": "Explicit direct IMAP account ID; no default is used."
+            },
+            "mailbox": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500,
+              "description": "Exact source folder path, or the new folder path for createFolder."
+            },
+            "uidValidity": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,9}$",
+              "description": "UIDVALIDITY from the source folder's Mailbox search result; omit only for createFolder."
+            },
+            "uids": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 50,
+              "uniqueItems": true,
+              "items": { "type": "string", "pattern": "^[1-9][0-9]{0,9}$" },
+              "description": "Exact source UIDs to change; omit only for createFolder."
+            },
+            "targetMailbox": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500,
+              "description": "Exact destination, required for move and optional for archive."
+            },
+            "dryRun": {
+              "type": "boolean",
+              "description": "True previews without writing. False executes exactly the previewed request."
+            },
+            "previewId": {
+              "type": "string",
+              "description": "The one-use ID returned by a successful preview, valid for up to five minutes. Required when dryRun is false."
+            }
+          },
+          "required": ["action", "accountId", "mailbox", "dryRun"]
+        },
+        "accesses": [
+          { "kind": "all" }
+        ],
+        "approvalRule": "plugin__kiki_mail__MailOrganize",
         "disclosure": "deferred"
       },
       {

@@ -11,17 +11,18 @@ const repo = path.resolve(root, '../../..');
 const manifest = JSON.parse(await readFile(path.join(root, 'kimi.plugin.json'), 'utf8'));
 const sdkLock = JSON.parse(await readFile(path.join(repo, 'sdk.lock.json'), 'utf8'));
 assert.equal(manifest.name, 'kiki-mail');
-assert.equal(manifest.version, '0.3.3');
 assert.equal(satisfies(sdkLock.pluginEngineVersion, manifest['x-kiki'].engines.kiki), true);
 const files = await packageFiles(root);
 for (const required of [
   'kimi.plugin.json', 'entry.mjs', 'panel.html', 'README.md', 'LICENSE', 'NOTICE',
-  'THIRD_PARTY_NOTICES.md', 'icon.svg', 'lib/service.mjs', 'vendor/runtime.mjs',
+  'THIRD_PARTY_NOTICES.md', 'icon.svg', 'lib/service.mjs', 'lib/organize.mjs', 'vendor/runtime.mjs',
   'vendor/versions.json', 'skills/kiki-mail/SKILL.md', 'skills/kiki-mail/agents/openai.yaml',
 ]) assert.ok(files.includes(required), `missing ${required}`);
 assert.equal(files.some((file) => file.includes('node_modules') || file.startsWith('test/') || file === 'package.json'), false);
 const catalog = JSON.parse(await readFile(path.join(repo, 'plugins', 'marketplace.json'), 'utf8'));
-assert.equal(catalog.plugins.find((plugin) => plugin.id === 'kiki-mail')?.source, './official/kiki-mail');
+const catalogEntry = catalog.plugins.find((plugin) => plugin.id === manifest.name);
+assert.equal(catalogEntry?.source, './official/kiki-mail');
+assert.equal(catalogEntry.version, manifest.version);
 const versions = JSON.parse(await readFile(path.join(root, 'vendor', 'versions.json'), 'utf8'));
 const npmLock = JSON.parse(await readFile(path.join(root, 'package-lock.json'), 'utf8'));
 for (const name of ['nodemailer', 'imapflow', 'postal-mime']) {
