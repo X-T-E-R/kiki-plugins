@@ -2338,24 +2338,21 @@ pre {
 
   function clearMailboxViewForAccountSwitch() {
     viewEpoch += 1;
-    cursorStack = [];
     currentFolders = [];
-    currentMessages = [];
     clearReader();
     requestId = '';
     lastDraftSig = '';
-    for (const id of ['cursor', 'uidValidity', 'uid', 'partId', 'archiveId', 'attachmentId', 'sourceIds', 'mailboxOwners']) el(id).value = '';
+    for (const id of ['uidValidity', 'uid', 'partId', 'archiveId', 'attachmentId', 'sourceIds', 'mailboxOwners']) el(id).value = '';
     if (el('mailbox')) el('mailbox').value = 'INBOX';
     if (el('sendAgain')) el('sendAgain').hidden = true;
     if (el('sendNote')) el('sendNote').textContent = '';
     if (el('accountFeedback')) el('accountFeedback').textContent = '';
     feedbackKey = '';
     mailboxSummaryKind = '';
-    if (el('mailboxSummary')) el('mailboxSummary').textContent = '';
     show('');
     setStatusKey('notTestedStatus');
     renderFolders();
-    renderMessages();
+    resetSearch();
     syncReplyTargetBar();
   }
 
@@ -2644,16 +2641,23 @@ pre {
       : mailboxSummaryKind === 'messages' ? `${archiveView() ? '' : `${text('mailbox') || 'INBOX'} · `}${currentMessages.length} ${tr('itemsCount')}` : '';
   }
 
+  function resetSearch() {
+    generations.set('search', (generations.get('search') || 0) + 1);
+    cursorStack = [];
+    el('cursor').value = '';
+    currentMessages = [];
+    if (mailboxSummaryKind === 'messages') mailboxSummaryKind = '';
+    syncMailboxSummary();
+    renderMessages();
+  }
+
   function changeMailbox() {
     viewEpoch += 1;
-    cursorStack = [];
-    currentMessages = [];
     clearReader();
-    for (const id of ['cursor', 'uidValidity', 'uid', 'partId', 'archiveId', 'attachmentId']) el(id).value = '';
+    for (const id of ['uidValidity', 'uid', 'partId', 'archiveId', 'attachmentId']) el(id).value = '';
     mailboxSummaryKind = '';
-    syncMailboxSummary();
     renderFolders();
-    renderMessages();
+    resetSearch();
     syncReplyTargetBar();
   }
 
@@ -2708,7 +2712,8 @@ pre {
       || String(item.mailboxOwner || '').toLowerCase().includes(needle));
   }
 
-  function renderMessages(nextCursor) {
+  function renderMessages() {
+    const { nextCursor } = currentMessages;
     const archive = archiveView();
     const epoch = viewEpoch;
     const host = el('messageList');
@@ -2745,7 +2750,7 @@ pre {
       const left = document.createElement('div');
       const title = document.createElement('div');
       title.className = 'msg-title';
-      const unseen = Array.isArray(item.flags) && !item.flags.includes('\\Seen');
+      const unseen = Array.isArray(item.flags) && !item.flags.some((flag) => flag.toLowerCase() === '\\seen');
       title.textContent = `${unseen ? '[' + tr('unreadBadge') + '] ' : ''}${item.subject || tr('noSubject')}`;
       const sub = document.createElement('div');
       sub.className = 'msg-sub';
@@ -3088,7 +3093,7 @@ pre {
     syncAuthVisibility();
     syncServerSummary();
     renderFolders();
-    renderMessages(currentMessages.nextCursor);
+    renderMessages();
     syncMailboxSummary();
     if (currentRead) renderReadMessage(currentRead);
     renderAttachmentStatus();
@@ -3124,7 +3129,7 @@ pre {
   if (el('quickFilter')) {
     el('quickFilter').oninput = () => {
       quickFilterText = text('quickFilter');
-      renderMessages(currentMessages.nextCursor);
+      renderMessages();
     };
   }
   document.addEventListener?.('keydown', (ev) => {
@@ -3235,13 +3240,8 @@ pre {
     if (el(srvKey)) el(srvKey).onchange = () => syncServerSummary();
   }
   if (el('mailbox')) el('mailbox').onchange = () => changeMailbox();
-  for (const filterKey of ['query', 'fromQuery', 'since', 'unseen']) {
-    if (el(filterKey)) {
-      el(filterKey).onchange = () => {
-        cursorStack = [];
-        el('cursor').value = '';
-      };
-    }
+  for (const key of ['query', 'fromQuery', 'since', 'unseen', 'limit']) {
+    el(key).oninput = el(key).onchange = resetSearch;
   }
   if (el('text')) {
     el('text').oninput = () => syncBodyTrimNote();
@@ -3368,7 +3368,7 @@ pre {
       currentMessages.nextCursor = result.nextCursor || null;
       currentMessages.scanIncomplete = result.scanIncomplete === true;
       mailboxSummaryKind = 'messages';
-      renderMessages(result.nextCursor);
+      renderMessages();
       syncMailboxSummary();
     } else if (result.message) {
       setStatus(result.message, 'danger');
@@ -3401,7 +3401,7 @@ pre {
     if (!result) return;
     if (result.ok && result.identity && keys.every((key) => String(result.identity[key]) === String(guard.args[key]))) {
       renderReadMessage(result);
-      renderMessages(currentMessages.nextCursor);
+      renderMessages();
     } else if (result.message) {
       setStatus(result.message, 'danger');
     }

@@ -1,6 +1,6 @@
 import { coded } from './accounts.mjs';
 import { normalizeId } from './identity.mjs';
-import { fetchSummaries, summarize } from './imap.mjs';
+import { fetchSummaries, hasFlag, summarize } from './imap.mjs';
 
 const BATCH_LIMIT = 50;
 const FLAG_ACTIONS = ['markRead', 'markUnread'];
@@ -51,20 +51,16 @@ function sameMailbox(left, right) {
   return left === right || (left.toUpperCase() === 'INBOX' && right.toUpperCase() === 'INBOX');
 }
 
-function hasFolderFlag(box, flag) {
-  return [...box.flags].some((value) => value.toLowerCase() === flag.toLowerCase());
-}
-
 function resolveTarget(boxes, account, request, gmail) {
   const { action, mailbox, targetMailbox } = request;
   const role = action === 'trash' ? '\\Trash' : '\\Archive';
   const explicit = targetMailbox ?? account.folders?.[action];
-  const selectable = boxes.filter((box) => !hasFolderFlag(box, '\\Noselect') && !hasFolderFlag(box, '\\NonExistent'));
+  const selectable = boxes.filter((box) => !hasFlag(box.flags, '\\Noselect') && !hasFlag(box.flags, '\\NonExistent'));
   // ImapFlow also infers special use from folder names. Only explicit server flags count here.
   let candidates = explicit ? selectable.filter((box) => sameMailbox(box.path, explicit))
-    : selectable.filter((box) => hasFolderFlag(box, role));
+    : selectable.filter((box) => hasFlag(box.flags, role));
   if (!candidates.length && !explicit && action === 'archive' && gmail && sameMailbox(mailbox, 'INBOX')) {
-    candidates = selectable.filter((box) => hasFolderFlag(box, '\\All') || hasFolderFlag(box, '\\AllMail'));
+    candidates = selectable.filter((box) => hasFlag(box.flags, '\\All') || hasFlag(box.flags, '\\AllMail'));
   }
   if (candidates.length !== 1) {
     if (action === 'move') throw coded('folder_not_found', 'The target is not a selectable IMAP folder. Use an exact path from Mailbox folders.');
@@ -73,10 +69,10 @@ function resolveTarget(boxes, account, request, gmail) {
   }
   const [target] = candidates;
   if (action === 'archive') {
-    if (['\\Trash', '\\Junk', '\\Spam'].some((flag) => hasFolderFlag(target, flag)) || sameMailbox(target.path, account.folders?.trash ?? '')) {
+    if (['\\Trash', '\\Junk', '\\Spam'].some((flag) => hasFlag(target.flags, flag)) || sameMailbox(target.path, account.folders?.trash ?? '')) {
       throw coded('unsafe_archive_target', 'Archive cannot use a Trash or Junk folder. Choose a different archive destination.');
     }
-    if (gmail && (hasFolderFlag(target, '\\All') || hasFolderFlag(target, '\\AllMail')) && !sameMailbox(mailbox, 'INBOX')) {
+    if (gmail && (hasFlag(target.flags, '\\All') || hasFlag(target.flags, '\\AllMail')) && !sameMailbox(mailbox, 'INBOX')) {
       throw coded('unsupported', 'Gmail All Mail archives from INBOX only. Re-search INBOX and use its message identities.');
     }
   }
@@ -119,7 +115,10 @@ export async function organizeImap(client, account, request, signal, preview, wr
     const results = uids.map((uid) => {
       const message = messages.get(uid);
       const item = { sourceMailbox, targetMailbox, uidValidity, uid };
-      return message ? { ...summarize(sourceMailbox, uidValidity, message), ...item, status: 'ready' } : { ...item, status: 'not_found' };
+      if (!message) return { ...item, status: 'not_found' };
+      const summary = summarize(sourceMailbox, uidValidity, message);
+      if (!summary.from && !summary.subject) return { ...item, status: 'failed', code: 'summary_unavailable' };
+      return { ...summary, ...item, status: 'ready' };
     });
     return { ok: results.every(({ status }) => status === 'ready'), ...base, results };
   }
@@ -156,7 +155,7 @@ export async function organizeImap(client, account, request, signal, preview, wr
 
 async function createFolder(client, mailbox, signal, dryRun) {
   const base = { action: 'createFolder', dryRun, targetMailbox: mailbox };
-  const existing = (await client.list()).some((box) => sameMailbox(box.path, mailbox) && !hasFolderFlag(box, '\\NonExistent'));
+  const existing = (await client.list()).some((box) => sameMailbox(box.path, mailbox) && !hasFlag(box.flags, '\\NonExistent'));
   if (existing) return { ok: false, ...base, status: 'already_exists' };
   if (dryRun) return { ok: true, ...base, status: 'ready' };
   if (signal?.aborted) throw coded('cancelled', 'The folder operation was cancelled before any changes.');
@@ -175,6 +174,13 @@ async function createFolder(client, mailbox, signal, dryRun) {
 async function changeMessage(client, action, uid, uidValidity, target, signal) {
   const selected = () => normalizeId(client.mailbox?.uidValidity) === uidValidity;
   if (!selected()) return { status: 'not_attempted', code: 'source_changed' };
+  // ImapFlow filters additions (not removals) against literal PERMANENTFLAGS
+  // before STORE, and returns the same false for a later transport failure.
+  const { permanentFlags } = client.mailbox;
+  if (action === 'markRead' && permanentFlags && !permanentFlags.has('\\*')) {
+    if (!hasFlag(permanentFlags, '\\Seen')) return { status: 'not_attempted', code: 'seen_not_permitted' };
+    permanentFlags.add('\\Seen');
+  }
   let before;
   try {
     before = await client.fetchOne(uid, { uid: true }, { uid: true });
@@ -193,7 +199,7 @@ async function changeMessage(client, action, uid, uidValidity, target, signal) {
         : await client.messageFlagsRemove(uid, ['\\Seen'], UID_OPTIONS);
       if (changed) {
         const current = await client.fetchOne(uid, { uid: true, flags: true }, { uid: true });
-        if (selected() && normalizeId(current?.uid) === uid && current.flags?.has('\\Seen') === seen) return { status: 'succeeded' };
+        if (selected() && normalizeId(current?.uid) === uid && hasFlag(current.flags, '\\Seen') === seen) return { status: 'succeeded' };
       }
     } else {
       // Bypass ImapFlow's high-level fallback: only issue UID MOVE, using

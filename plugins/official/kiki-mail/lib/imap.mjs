@@ -67,10 +67,14 @@ function defaultClient(account, auth) {
   });
 }
 
+export function hasFlag(flags, flag) {
+  return flags && [...flags].some((value) => value.toLowerCase() === flag.toLowerCase());
+}
+
 export async function listMailboxes(client) {
   const boxes = await client.list();
   return boxes
-    .filter((box) => !box.flags?.has?.('\\Noselect'))
+    .filter((box) => !hasFlag(box.flags, '\\Noselect'))
     .map((box) => ({
       path: box.path,
       name: box.name || box.path,
@@ -140,12 +144,9 @@ export async function readSource(client, mailbox, identity) {
   if (identity.uidValidity !== uidValidity) {
     throw coded('uidvalidity_mismatch', 'This folder\'s UIDVALIDITY changed. The old message id no longer refers to the same message.');
   }
-  let raw;
-  for await (const item of client.fetch(identity.uid, { uid: true, source: true, flags: true }, { uid: true })) {
-    if (normalizeId(item.uid) === identity.uid) raw = Buffer.from(item.source);
-  }
-  if (!raw) throw coded('not_found', 'That message is not in this account and folder.');
-  return { uidValidity, raw };
+  const item = await client.fetchOne(identity.uid, { uid: true, source: true }, { uid: true });
+  if (normalizeId(item?.uid) !== identity.uid || !item.source) throw coded('not_found', 'That message is not in this account and folder.');
+  return { uidValidity, raw: Buffer.from(item.source) };
 }
 
 export function compileCriteria(query = {}) {
@@ -164,7 +165,8 @@ export async function fetchSummaries(client, uids) {
   const requested = new Set(uids);
   for await (const item of client.fetch(range, { uid: true, flags: true, envelope: true, size: true, internalDate: true }, { uid: true })) {
     const uid = normalizeId(item.uid);
-    if (requested.has(uid)) items.set(uid, item);
+    // Like ImapFlow's fetchOne, merge fields from split responses, keeping the latest FLAGS.
+    if (requested.has(uid)) items.set(uid, Object.assign(items.get(uid) ?? {}, item));
   }
   return new Map(uids.filter((uid) => items.has(uid)).map((uid) => [uid, items.get(uid)]));
 }
@@ -178,9 +180,9 @@ export function summarize(mailbox, uidValidity, item) {
     subject: envelope.subject || '',
     from: joinAddresses(envelope.from),
     to: joinAddresses(envelope.to),
-    date: envelope.date ? new Date(envelope.date).toISOString() : undefined,
+    date: envelope.date instanceof Date ? envelope.date.toJSON() : undefined,
     messageId: envelope.messageId || undefined,
-    flags: [...(item.flags ?? [])],
+    flags: item.flags ? [...item.flags] : undefined,
     size: item.size,
   };
 }

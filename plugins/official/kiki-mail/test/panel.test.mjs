@@ -221,6 +221,7 @@ test('mail panel supports humanized multi-account switching, presets, folder/mes
   ].join('\r\n');
 
   const fx = await startFixture({
+    ignoreFrom: true,
     users: [
       {
         user: 'ada@example.test',
@@ -243,7 +244,12 @@ test('mail panel supports humanized multi-account switching, presets, folder/mes
         user: 'bob@example.test',
         password: PASS,
         mailboxes: {
-          INBOX: { uidValidity: 12, messages: [] },
+          INBOX: {
+            uidValidity: 12,
+            messages: Array.from({ length: 503 }, (_, index) => ({
+              uid: index + 1, flags: ['\\SEEN'], raw: Buffer.from(index === 502 ? msg2Raw : 'From: other@example.test\r\n\r\nBody'),
+            })),
+          },
         },
       },
     ],
@@ -452,6 +458,21 @@ test('mail panel supports humanized multi-account switching, presets, folder/mes
     assert.equal(get('cursor').value, '');
     assert.equal(get('messageView').hidden, true);
     assert.equal(get('replyTargetBar').hidden, true);
+
+    // A different sender must start above the old scan boundary (UID 4).
+    get('fromQuery').value = 'missing@example.test';
+    await get('search').onclick();
+    assert.match(get('pageStatus').textContent, /Search incomplete/);
+    assert.equal(get('nextPage').disabled, false);
+    get('fromQuery').value = 'carol@example.test';
+    get('fromQuery').onchange();
+    assert.equal(get('pageStatus').textContent, '');
+    assert.equal(get('nextPage').disabled, true);
+    await get('search').onclick();
+    assert.equal(requests.at(-1).args.cursor, '');
+    assert.equal(get('messageList').children[0].children[0].children[0].textContent, 'Second Item');
+    get('fromQuery').value = '';
+    get('fromQuery').onchange();
 
     // Switch back to ada and re-bind reply target for UID 10
     get('accountSelect').value = 'ada';

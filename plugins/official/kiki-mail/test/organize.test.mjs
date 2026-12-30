@@ -82,6 +82,96 @@ test('direct IMAP preview gates flag changes, COPYUID moves, and folder creation
   assert.equal((await organize({ ...create, dryRun: true })).status, 'already_exists');
 });
 
+test('Seen verification ignores case in both directions and distinguishes missing from empty FLAGS', { timeout: 15000 }, async (t) => {
+  const { fx, boxes, call, preview, execute } = await fixture(t, {
+    uppercaseFlags: true, ignoreStoreUid: 2,
+    inbox: [message(1), message(2, USER, ['\\Seen']), { ...message(3), omitFlags: true }],
+  });
+  const change = async (action, uid) => {
+    const args = { action, uids: [uid] };
+    return (await execute((await preview(args)).previewId, args)).results[0].status;
+  };
+  assert.equal(await change('markRead', '1'), 'succeeded');
+  assert.equal(await change('markUnread', '1'), 'succeeded');
+  assert.equal(await change('markUnread', '2'), 'unknown');
+  assert.equal(await change('markUnread', '3'), 'unknown');
+  assert.deepEqual(fx.state.imapWrites.map(([, uid]) => uid), ['1', '1', '2', '3']);
+  assert.ok(boxes.get('INBOX').messages[1].flags.has('\\Seen'));
+  const page = await call('Mailbox', { action: 'search' });
+  assert.deepEqual(page.messages.map(({ flags }) => flags), [undefined, ['\\SEEN'], []]);
+});
+
+test('split FETCH rows retain envelope and flags in either order for sender searches and previews', { timeout: 15000 }, async (t) => {
+  const inbox = Array.from({ length: 7 }, (_, i) => message(i + 1, 'HR <hr@example.test>', ['\\Seen']));
+  inbox[2].splitFlags = 'before';
+  inbox[3].splitFlags = 'after';
+  const { call, preview, boxes } = await fixture(t, { inbox, ignoreFrom: true });
+  const page = await call('Mailbox', { action: 'search', from: 'hr@example.test' });
+  assert.deepEqual(page.messages.map(({ uid }) => uid), ['7', '6', '5', '4', '3', '2', '1']);
+  assert.equal(page.nextCursor, null);
+  assert.equal(page.scanIncomplete, false);
+  const args = { action: 'markUnread', uids: ['4', '3'] };
+  const ready = await preview(args);
+  expectReady(ready, args.uids, 'INBOX');
+  for (const item of [...page.messages, ...ready.results]) {
+    assert.equal(item.from, 'HR <hr@example.test>');
+    assert.equal(item.subject, `Message ${item.uid}`);
+    assert.deepEqual(item.flags, ['\\Seen']);
+  }
+  const read = await call('Mailbox', { action: 'read', mailbox: 'INBOX', uidValidity: '7', uid: '4' });
+  assert.equal(read.subject, 'Message 4');
+  assert.equal(read.text, 'Body\n');
+  boxes.get('INBOX').messages[3].omitEnvelope = true;
+  const incomplete = await preview(args);
+  assert.equal(incomplete.ok, false);
+  assert.equal(incomplete.previewId, undefined);
+  assert.equal(incomplete.results[0].code, 'summary_unavailable');
+});
+
+test('a local PERMANENTFLAGS refusal sends no STORE and leaves the same UID movable', { timeout: 15000 }, async (t) => {
+  const { fx, boxes, preview, execute } = await fixture(t, {
+    permanentFlags: ['\\Flagged'], imapCapabilities: ['MOVE', 'UIDPLUS'], boxes: { Project: target(22) },
+  });
+  const read = { action: 'markRead' };
+  const refused = await execute((await preview(read)).previewId, read);
+  assert.equal(refused.ok, false);
+  assert.deepEqual(refused.results.map(({ status }) => status), ['not_attempted', 'not_attempted']);
+  assert.deepEqual(fx.state.imapWrites, []);
+  const move = { action: 'move', uids: ['1'], targetMailbox: 'Project' };
+  const moved = await execute((await preview(move)).previewId, move);
+  assert.equal(moved.results[0].status, 'succeeded');
+  assert.deepEqual(fx.state.imapWrites, [['UID MOVE', '1', 'Project']]);
+  assert.equal(boxes.get('Project').messages.length, 1);
+});
+
+test('mixed-case PERMANENTFLAGS allows Seen; a disconnect after STORE still blocks retries', { timeout: 15000 }, async (t) => {
+  const { fx, boxes, preview, execute } = await fixture(t, { permanentFlags: ['\\sEeN'], dropAfterStoreUid: 2 });
+  const read = { action: 'markRead', uids: ['1', '2', '3'] };
+  const result = await execute((await preview(read)).previewId, read);
+  assert.deepEqual(result.results.map(({ status }) => status), ['succeeded', 'unknown', 'not_attempted']);
+  assert.deepEqual(boxes.get('INBOX').messages.map(({ flags }) => flags.has('\\Seen')), [true, true, false]);
+  const retry = { action: 'markUnread', uids: ['2'] };
+  assert.equal((await execute((await preview(retry)).previewId, retry)).code, 'organize_outcome_unknown');
+  assert.deepEqual(fx.state.imapWrites.map(([command, uid]) => [command, uid]), [['UID STORE', '1'], ['UID STORE', '2']]);
+});
+
+test('a malformed Date does not hide the message or abort a batch preview', { timeout: 15000 }, async (t) => {
+  const bad = message(2);
+  bad.raw = Buffer.from(bad.raw.toString().replace(/Date: .+/, 'Date: bogus'));
+  const { call, preview } = await fixture(t, { inbox: [message(1), bad] });
+  const page = await call('Mailbox', { action: 'search' });
+  assert.equal(page.ok, true, JSON.stringify(page));
+  const ready = await preview({ action: 'markRead' });
+  expectReady(ready, ['1', '2'], 'INBOX');
+  for (const items of [page.messages, ready.results]) {
+    const item = items.find(({ uid }) => uid === '2');
+    assert.equal(item.from, 'hr@example.test');
+    assert.equal(item.subject, 'Message 2');
+    assert.equal(item.date, undefined);
+    assert.equal(items.find(({ uid }) => uid === '1').date, '2026-10-18T00:00:00.000Z');
+  }
+});
+
 test('UIDVALIDITY changes reject the entire batch before a write; malformed and oversized batches are refused', { timeout: 15000 }, async (t) => {
   const { fx, boxes, preview, execute } = await fixture(t);
   const read = { action: 'markRead' };

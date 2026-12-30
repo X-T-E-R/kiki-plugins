@@ -247,6 +247,7 @@ class ImapSession {
     this.selected = canonicalName(account, name);
     this.readOnly = readOnly;
     this.send(`* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)\r\n`);
+    if (this.spec.permanentFlags) this.send(`* OK [PERMANENTFLAGS (${this.spec.permanentFlags.join(' ')})] Flags permitted\r\n`);
     this.send(`* ${box.messages.length} EXISTS\r\n`);
     this.send(`* 0 RECENT\r\n`);
     this.send(`* OK [UIDVALIDITY ${box.uidValidity}] UIDs valid\r\n`);
@@ -273,6 +274,7 @@ class ImapSession {
             else message.flags.add(flag);
           }
         }
+        if (selected.some(({ message }) => message.uid === this.spec.dropAfterStoreUid)) return this.socket.destroy();
         return reply('OK', 'STORE completed');
       }
       if (nested !== 'MOVE' || !this.spec.imapCapabilities?.includes('MOVE')) return reply('BAD', 'Unsupported');
@@ -327,17 +329,23 @@ class ImapSession {
       if (!box) { reply('NO', 'Select a mailbox first'); return; }
       const wanted = tokens.join(' ').toUpperCase();
       const selected = selectMessages(box.messages, tokens[0], uidMode);
-      for (const item of selected) {
-        const fields = [`UID ${item.message.uid}`, `FLAGS (${[...item.message.flags].join(' ')})`, `RFC822.SIZE ${item.message.raw.length}`];
-        if (wanted.includes('ENVELOPE')) fields.push(`ENVELOPE ${envelope(item.message.raw)}`);
-        if (wanted.includes('INTERNALDATE')) fields.push(`INTERNALDATE ${quote(item.message.internalDate || '18-Oct-2026 00:00:00 +0000')}`);
-        if (wanted.includes('BODY') || wanted.includes('RFC822')) {
-          this.send(`* ${item.sequence} FETCH (${fields.join(' ')} BODY[] {${item.message.raw.length}}\r\n`);
-          this.socket.write(item.message.raw);
+      for (const { message, sequence } of selected) {
+        const fields = [`UID ${message.uid}`, `RFC822.SIZE ${message.raw.length}`];
+        const values = [...message.flags].join(' ');
+        const flags = `FLAGS (${this.spec.uppercaseFlags ? values.toUpperCase() : values})`;
+        const flagRow = `* ${sequence} FETCH (UID ${message.uid} ${flags})\r\n`;
+        if (message.splitFlags === 'before') this.send(flagRow);
+        if (!message.splitFlags && !message.omitFlags) fields.push(flags);
+        if (wanted.includes('ENVELOPE') && !message.omitEnvelope) fields.push(`ENVELOPE ${envelope(message.raw)}`);
+        if (wanted.includes('INTERNALDATE')) fields.push(`INTERNALDATE ${quote(message.internalDate || '18-Oct-2026 00:00:00 +0000')}`);
+        if (wanted.includes('BODY') || tokens.includes('RFC822')) {
+          this.send(`* ${sequence} FETCH (${fields.join(' ')} BODY[] {${message.raw.length}}\r\n`);
+          this.socket.write(message.raw);
           this.send(')\r\n');
         } else {
-          this.send(`* ${item.sequence} FETCH (${fields.join(' ')})\r\n`);
+          this.send(`* ${sequence} FETCH (${fields.join(' ')})\r\n`);
         }
+        if (message.splitFlags === 'after') this.send(flagRow);
       }
       reply('OK', 'FETCH completed');
     };
