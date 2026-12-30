@@ -119,6 +119,31 @@ test('an incomplete sender scan shows continuation even when the page contains n
   assert.doesNotMatch(h.get('pageStatus').textContent, /尚未搜完/);
 });
 
+test('changing any search filter invalidates both page directions and late continuation results', async () => {
+  for (const key of ['query', 'fromQuery', 'since', 'unseen', 'limit']) {
+    const h = harness(script); await h.init();
+    const page = { ok: true, messages: [], nextCursor: '8', scanIncomplete: true };
+    const first = h.get('search').onclick(); h.reply(h.last(), page); await first;
+    const second = h.get('nextPage').onclick(); h.reply(h.last(), { ...page, nextCursor: '4' }); await second;
+    assert.equal(h.get('prevPage').disabled, false);
+    assert.equal(h.get('cursor').value, '8');
+    const late = h.get('nextPage').onclick();
+    const request = h.last();
+    if (key === 'unseen') h.get(key).checked = true;
+    else h.get(key).value = '1';
+    if (key === 'fromQuery') h.get(key).oninput();
+    else h.get(key).onchange();
+    h.reply(request, page); await late;
+    h.present('zh-CN');
+    assert.equal(h.get('cursor').value, '');
+    assert.equal(h.get('pageStatus').textContent, '');
+    assert.equal(h.get('prevPage').disabled, true);
+    assert.equal(h.get('nextPage').disabled, true);
+    void h.get('nextPage').onclick(); void h.get('prevPage').onclick();
+    assert.equal(h.last(), request);
+  }
+});
+
 test('presentation updates localize dynamic states without exposing protocol ids or translating server errors', async () => {
   const views = [
     [null, 'Notification channels load', '正在加载通知渠道'],

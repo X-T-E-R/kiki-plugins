@@ -383,6 +383,7 @@ test('watch records only mail that arrives after startup, and an old host leaves
       subject: 'Just arrived', text: 'A new note',
     });
     active.fx.append('ada@example.test', 'INBOX', fresh);
+    active.fx.state.users.get('ada@example.test').mailboxes.get('INBOX').messages.at(-1).splitFlags = 'after';
     await waitFor(async () => (await readEvents(active.dir, 'ada')).some((event) => event.kind === 'arrived'), 'arrival');
     const events = await readEvents(active.dir, 'ada');
     assert.equal(events.filter((event) => event.kind === 'arrived').length, 1);

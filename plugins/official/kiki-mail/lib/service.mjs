@@ -954,16 +954,14 @@ class MailService {
     for (const uid of uids) {
       cursor = uid;
       const identity = messageIdentity(account.id, 'INBOX', uidValidity, uid);
-      let subject = '';
-      let from = '';
+      const item = await client.fetchOne(uid.toString(), { uid: true, envelope: true, source: account.imPreview === true }, { uid: true });
+      if (!item) continue;
+      const subject = item.envelope?.subject || '';
+      const from = (item.envelope?.from ?? []).map((entry) => entry.address).filter(Boolean).join(', ');
       let preview = '';
-      for await (const item of client.fetch(uid.toString(), { uid: true, envelope: true, source: account.imPreview === true }, { uid: true })) {
-        subject = item.envelope?.subject || '';
-        from = (item.envelope?.from ?? []).map((entry) => entry.address).filter(Boolean).join(', ');
-        if (item.source && account.imPreview) {
-          const parsed = await parseMessage(Buffer.from(item.source));
-          preview = parsed.text.slice(0, 240);
-        }
+      if (item.source && account.imPreview) {
+        const parsed = await parseMessage(Buffer.from(item.source));
+        preview = parsed.text.slice(0, 240);
       }
       const event = { kind: 'arrived', identity, subject, from, at: Date.now() };
       event.im = await forwardMailDigest(this.im ?? bridgeFrom(this.context), {

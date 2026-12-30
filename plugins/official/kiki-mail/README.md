@@ -66,7 +66,7 @@ One Open Archiver account reads the aggregate archive across its ingestion sourc
 
 ## Read and send
 
-The tools are `plugin__kiki_mail__MailAccount`, `plugin__kiki_mail__Mailbox`, and `plugin__kiki_mail__MailSend`. `MailAccount` lists configured accounts and capabilities; a provider preset names requirements but does not mean sign-in succeeded. `test` reports that connection attempt only.
+The tools for reading and sending are `plugin__kiki_mail__MailAccount`, `plugin__kiki_mail__Mailbox`, and `plugin__kiki_mail__MailSend`. `MailAccount` lists configured accounts and capabilities; a provider preset names requirements but does not mean sign-in succeeded. `test` reports that connection attempt only.
 
 `Mailbox` without `accountId` uses the default reader. For Open Archiver, use `sources` to list ingestion sources, `search` to find mail across the archive, `read` to load a hit, and `attachment` to save an attachment. Search can use `sourceIds` and `mailboxes` arrays; `mailboxes` means the archived mailbox owner, not an IMAP folder. Without filters, search spans all sources. Reuse the result's `nextCursor` as `cursor` with the same account, page size, and search filters.
 
@@ -86,7 +86,7 @@ Notification forwarding is also off until enabled for a direct mailbox and a lis
 
 `plugin__kiki_mail__MailOrganize` changes IMAP state, independently of `MailSend`. Choose an explicit direct `accountId`. Open Archiver and send-only accounts are unsupported. Use a single source folder and 1–50 distinct UIDs per batch, all from the same `Mailbox.search` result identity (`mailbox`, `uidValidity`, and `uid`). Pass UIDs and UIDVALIDITY as strings. Use the exact server path, not an account folder role.
 
-1. Preview with `dryRun: true`. No IMAP changes occur. `results` contains the messages with their sender, subject, original folder, and destination. A successful preview returns `previewId`.
+1. Preview with `dryRun: true`. No IMAP changes occur. `results` contains the messages with their sender, subject, original folder, and destination. A successful preview returns `previewId`. If neither sender nor subject is available for a message, the preview reports `summary_unavailable` and issues no ID.
 2. Confirm the intended messages and destination. Repeat the same arguments with `dryRun: false` and the returned `previewId`. The ID expires after five minutes, or when the plugin restarts, and can be used only once. Mail rechecks UIDVALIDITY before any write; if it changed, the entire batch is refused.
 
 | Action | Additional parameters |
@@ -109,7 +109,7 @@ On Gmail, archiving from `INBOX` without an explicit or advertised archive uses 
 
 Move, archive, and trash require native `UID MOVE`. A server with UIDPLUS alone is refused; Mail never issues a copy/delete fallback or an expunge command. It has no permanent-delete action. Mail retention policies still apply to messages moved to Trash.
 
-Check each item in `results`. `succeeded` for flags requires reading back the requested flag on the same UID. A confirmed move returns the server's `COPYUID` as `targetUid` and `targetUidValidity`; use those with `targetMailbox` for a fresh preview to move it back. If the server acknowledges a move without `COPYUID`, Mail rechecks the original UID and reports `unknown`: even if the source UID is gone, another client could have removed it. `not_found` means the UID was already absent before writing. On an unknown write, Mail stops and marks the remaining items `not_attempted`.
+Check each item in `results`. `succeeded` for flags requires reading back `FLAGS` on the same UID. If the server disallows adding `\Seen`, `markRead` reports `not_attempted` with `seen_not_permitted`. No `STORE` was sent, so other actions remain available. A confirmed move returns the server's `COPYUID` as `targetUid` and `targetUidValidity`; use those with `targetMailbox` for a fresh preview to move it back. If the server acknowledges a move without `COPYUID`, Mail rechecks the original UID and reports `unknown`: even if the source UID is gone, another client could have removed it. `not_found` means the UID was already absent before writing. On an unknown write, Mail stops and marks the remaining items `not_attempted`.
 
 `organize_in_progress` and `organize_outcome_unknown` block new writes to the same message identity for the life of the plugin process, even with a different action or preview ID. For an in-progress write, wait for its result. If the outcome is unknown, inspect the original folder and the prior destination with `Mailbox`, or check the current read/unread flag. Use the mail provider to resolve any remaining discrepancy. A restart clears the block and old previews; it does not establish what the server did. Do not replay the operation without reconciling first.
 
