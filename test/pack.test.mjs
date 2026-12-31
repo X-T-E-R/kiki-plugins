@@ -18,11 +18,11 @@ test('deterministic ZIPs, complete digest/icon contract, metadata reuse and immu
   await cp('plugins',join(dir,'plugins'),{recursive:true});
   const opts={pluginsRoot:join(dir,'plugins'),outDir:join(dir,'first'),tag:'batch-1',revision:'a'.repeat(40)};
   const catalog=JSON.parse(await readFile(join(opts.pluginsRoot,'marketplace.json'),'utf8'));
-  const packagedIds=['kiki-output-layer','kiki-cloudflare','kiki-relay','kiki-office','kiki-writing','kiki-extract','kiki-notion','kiki-media','kiki-task-board','kiki-work','kiki-pet','kiki-sites','kiki-bilibili','kiki-voice','kiki-phone','kiki-everything','kiki-qq','kiki-mail','kiki-cua','kiki-uu-remote','kiki-cloud-runner','kiki-anti-slop','kiki-visual-brief','kiki-subtext'];
+  const packagedIds=['kiki-output-layer','kiki-cloudflare','kiki-relay','kiki-office','kiki-writing','kiki-extract','kiki-notion','kiki-media','kiki-task-board','kiki-work','kiki-pet','kiki-sites','kiki-bilibili','kiki-voice','kiki-phone','kiki-everything','kiki-qq','kiki-mail','kiki-cua','kiki-uu-remote','kiki-cloud-runner','kiki-anti-slop','kiki-visual-brief','kiki-subtext','magpie-bridge'];
   const external=catalog.plugins.filter(p=>!p.source.startsWith('./official/'));
   assert.deepEqual(catalog.plugins.filter(p=>p.source.startsWith('./official/')).map(p=>p.id),packagedIds);
   assert.deepEqual(external.map(p=>p.id),['kimi-datasource','kimi-webbridge','superpowers','vercel-plugin','modern-web-guidance']);
-  const first=await pack(opts);assert.deepEqual(first.newPackages.map(p=>p.id),packagedIds);assert.deepEqual(first.index.plugins.map(p=>p.id),catalog.plugins.map(p=>p.id));assert.equal(first.index.plugins.length,29);assert.deepEqual(first.index.plugins.filter(p=>p.id.startsWith('kiki-media')).map(p=>p.id),['kiki-media']);
+  const first=await pack(opts);assert.deepEqual(first.newPackages.map(p=>p.id),packagedIds);assert.deepEqual(first.index.plugins.map(p=>p.id),catalog.plugins.map(p=>p.id));assert.equal(first.index.plugins.length,30);assert.deepEqual(first.index.plugins.filter(p=>p.id.startsWith('kiki-media')).map(p=>p.id),['kiki-media']);
   const antiSlopFiles=await packageFiles(join(opts.pluginsRoot,'official/kiki-anti-slop'));
   for(const hookFile of ['lib/guardrail-hook.mjs','lib/subagent-start-hook.mjs','lib/subagent-stop-hook.mjs','lib/stop-hook.mjs','skills/anti-slop-bootstrap/SKILL.md','THIRD_PARTY_NOTICES.md'])assert.ok(antiSlopFiles.includes(hookFile),`kiki-anti-slop ZIP missing ${hookFile}`);
   const visualBriefFiles=await packageFiles(join(opts.pluginsRoot,'official/kiki-visual-brief'));

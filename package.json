@@ -7,7 +7,7 @@
     "node": ">=24.15.0"
   },
   "scripts": {
-    "build": "node scripts/build-media.mjs && node scripts/pack.mjs",
+    "build": "node scripts/build-media.mjs && node scripts/build-magpie.mjs && node scripts/pack.mjs",
     "build:media": "node scripts/build-media.mjs",
     "check": "node scripts/check.mjs",
     "sync": "npm run sync:media && npm run sync:panels",
@@ -17,7 +17,7 @@
     "dev": "node scripts/dev-plugin-marketplace-server.mjs"
   },
   "devDependencies": {
-    "@kiki/plugin-sdk": "file:vendor/kiki-plugin-sdk-0.1.1-host-8f80e92de.tgz",
+    "@kiki/plugin-sdk": "file:vendor/kiki-plugin-sdk-0.1.1-host-2fb853017b.tgz",
     "@types/node": "22.15.3",
     "esbuild": "0.25.12",
     "iconv-lite": "0.7.3",

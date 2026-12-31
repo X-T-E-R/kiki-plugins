@@ -1,0 +1,1 @@
+The self-contained entry includes @kiki/plugin-sdk from X-T-E-R/kiki (MIT, see LICENSE) and Zod (MIT, see LICENSE.zod). The Magpie CLI helper adapts the executable resolver and short-command launcher from the Kiki plugins repository. Magpie is a separate program and is not included.

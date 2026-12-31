@@ -5,6 +5,8 @@ import { mediaProviderDefinitionSchema } from '@kiki/plugin-sdk/media';
 import { pluginImAdapterDefinitionSchema } from '@kiki/plugin-sdk/im';
 import { harnessAccountSourceDefinitionSchema } from '@kiki/plugin-sdk/harness-account';
 import { harnessQuotaSourceDefinitionSchema } from '@kiki/plugin-sdk/harness-quota';
+import { llmProviderContributionDefinitionSchema } from '@kiki/plugin-sdk/llm-provider';
+import { providerQuotaSourceDefinitionSchema } from '@kiki/plugin-sdk/provider-quota';
 
 const contributions = [
   { field: 'tools', method: 'registerTool', key: 'name' },
@@ -13,6 +15,8 @@ const contributions = [
   { field: 'imAdapters', method: 'registerImAdapter', key: 'id', schema: pluginImAdapterDefinitionSchema },
   { field: 'harnessAccountSources', method: 'registerHarnessAccountSource', key: 'id', schema: harnessAccountSourceDefinitionSchema },
   { field: 'harnessQuotaSources', method: 'registerHarnessQuotaSource', key: 'id', schema: harnessQuotaSourceDefinitionSchema },
+  { field: 'llmProviders', method: 'registerLlmProvider', key: 'id', schema: llmProviderContributionDefinitionSchema },
+  { field: 'providerQuotaSources', method: 'registerProviderQuotaSource', key: 'id', schema: providerQuotaSourceDefinitionSchema },
 ];
 
 const adapterMethods = {
@@ -21,6 +25,8 @@ const adapterMethods = {
   imAdapters: ['start', 'stop'],
   harnessAccountSources: ['list', 'prepare', 'release'],
   harnessQuotaSources: ['read'],
+  llmProviders: ['describe'],
+  providerQuotaSources: ['listTargets', 'read'],
 };
 
 function checkAdapter(field, definition, adapter) {
@@ -29,6 +35,7 @@ function checkAdapter(field, definition, adapter) {
     return;
   }
   const methods = [...adapterMethods[field]];
+  if (field === 'llmProviders' && definition.schemaVersion === 1) methods.push('stream');
   if (field === 'imAdapters') {
     if (definition.outbound) methods.push('sendText');
     if (definition.supportsEdit) methods.push('editText');

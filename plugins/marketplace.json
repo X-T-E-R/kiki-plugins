@@ -779,6 +779,36 @@
       }
     },
     {
+      "id": "magpie-bridge",
+      "tier": "official",
+      "displayName": "Magpie",
+      "version": "0.1.0",
+      "description": "Connect a local or remote Magpie gateway, choose models and check account quotas.",
+      "keywords": [
+        "magpie",
+        "models",
+        "gateway",
+        "quota"
+      ],
+      "author": "Kiki",
+      "license": "MIT",
+      "source": "./official/magpie-bridge",
+      "engines": {
+        "kiki": "^0.4.5"
+      },
+      "homepage": "https://github.com/X-T-E-R/kiki-plugins/tree/main/plugins/official/magpie-bridge",
+      "localizations": {
+        "zh": {
+          "description": "连接本机或远端 Magpie 网关，选择模型，查看账号额度和网关用量。",
+          "keywords": [
+            "网关",
+            "额度",
+            "模型"
+          ]
+        }
+      }
+    },
+    {
       "id": "kimi-datasource",
       "tier": "official",
       "displayName": "Kimi Datasource",

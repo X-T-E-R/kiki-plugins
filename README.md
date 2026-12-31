@@ -16,6 +16,7 @@ Voice needs a Kiki Host with plugin dependencies and the Media and messages APIs
 | UU Remote / PVE / VNC (`kiki-uu-remote`) | NetEase UU Remote (`GameViewer` + `uuyc-cli`) for `uu:` targets, passwordless `ssh` + `qm`/`python3` for Proxmox VE `pve:` VMs (RFB 3.8 primary with QMP/QGA fallback), or a reachable VNC server for `vnc:` targets; bridges into `kiki-cua`. See [UU Remote](plugins/official/kiki-uu-remote/README.md). |
 | Encrypted Relay (`kiki-relay`) | Self-hosted Node.js 24+ or Docker WebSocket rendezvous server for reaching Kiki spaces without a public IP; inner traffic stays end-to-end TLS 1.3 pinned to the space's P-256 SPKI fingerprint. See [Encrypted Relay](plugins/official/kiki-relay/README.md). |
 | Phone (`kiki-phone`) | Prepare the runtime, then operate a connected phone with semantic Mobilewright scripts or Mobile MCP. Needs Node.js 22.12+ with npm; Android uses official platform-tools and USB or wireless debugging; iOS needs a signed upstream device agent. See [Phone setup](plugins/official/kiki-phone/README.md). |
+| Magpie (`magpie-bridge`) | Kiki plugin engine `^0.4.5` with native provider v2 and a local Magpie installation or HTTPS gateway key. See [Magpie](plugins/official/magpie-bridge/README.md). |
 | Cloudflare Tunnel (`kiki-cloudflare`) | Existing Cloudflare Tunnel token, local tunnel config + UUID, or `cloudflared` browser login; downloads a SHA-256-verified `cloudflared` binary into Kiki's plugin data directory on demand. See [Cloudflare Tunnel](plugins/official/kiki-cloudflare/README.md). |
 | Bilibili (`kiki-bilibili`) | Isolated Python 3.10+ environment with `bili-agent==1.0.0` (plus FFmpeg for real frames and `sherpa-onnx` for local ASR); supports multi-profile isolation and creator operations. See [Bilibili setup](plugins/official/kiki-bilibili/README.md). |
 | Task Board (`kiki-task-board`) | No external service; adds persistent workspace requirement cards and a workspace panel (requires plugin protocol `0.4.1+`). See [Task Board](plugins/official/kiki-task-board/README.md). |
@@ -73,7 +74,7 @@ Office's real document-engine tests require `OFFICECLI_TEST_BINARY` pointing to 
 - `plugins/<id>/`: additional source packages that are not listed in the public marketplace.
 - `plugins/marketplace.json`: descriptions and author-hosted external entries.
 - `scripts/`: packaging, validation, development server, and release tooling.
-- `vendor/kiki-plugin-sdk-0.1.1-host-8f80e92de.tgz`: compiled SDK artifact selected by `sdk.lock.json`; older artifacts remain intact. CI recompiles the fixed Kiki ref and compares its public exports and compiled files.
+- `vendor/kiki-plugin-sdk-0.1.1-host-2fb853017b.tgz`: compiled SDK artifact selected by `sdk.lock.json`; older artifacts remain intact. CI recompiles the fixed Kiki ref and compares its public exports and compiled files.
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) to change packages or propose third-party entries, and [RELEASING.md](RELEASING.md) to publish or recover a deployment.
 

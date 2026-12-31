@@ -1,0 +1,21 @@
+{
+  "name": "magpie-bridge",
+  "version": "0.1.0",
+  "description": "Connect Kiki to a local or remote Magpie gateway.",
+  "license": "MIT",
+  "icon": "./icon.svg",
+  "interface": { "displayName": "Magpie", "shortDescription": "Magpie models and quotas" },
+  "x-kiki": {
+    "engines": { "kiki": "^0.4.5" },
+    "entry": "./dist/index.mjs",
+    "permissions": { "fs": "outside", "net": ["localhost", "127.0.0.1", "[::1]", "https://*"], "secrets": true, "uiPanel": true, "exec": ["magpie"] },
+    "settings": {
+      "schemaVersion": 1,
+      "schema": { "type": "object", "properties": { "connection": { "type": "string", "secret": true, "hidden": true } } }
+    },
+    "panels": [{ "schemaVersion": 1, "id": "connection", "slot": "settings", "label": "Magpie", "path": "./settings.html" }],
+    "managedProcesses": [{ "id": "serve", "command": "magpie", "args": ["serve"] }],
+    "llmProviders": [{ "schemaVersion": 2, "id": "magpie-bridge", "label": "Magpie", "panelId": "connection", "bindingSetting": "connection", "defaultModels": [] }],
+    "providerQuotaSources": [{ "schemaVersion": 1, "id": "quotas", "providerId": "magpie-bridge", "label": "Magpie", "panelId": "connection" }]
+  }
+}

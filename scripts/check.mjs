@@ -38,6 +38,7 @@ async function checkPackages(){
     console.log('Validated package',p.id,m.version);
   }
   if(!selected||packages.some(p=>p.source.startsWith('./official/')))run('scripts/build-media.mjs',['--check']);
+  if(!selected||selected==='magpie-bridge')run('scripts/build-magpie.mjs',['--check']);
   run('scripts/sync-panel-kit.mjs',['--check']);
   for(const id of ['kiki-extract','kiki-office','kiki-media','kiki-bilibili','kiki-voice','kiki-qq','kiki-phone','kiki-everything','kiki-cua','kiki-uu-remote','kiki-cloud-runner','kiki-visual-brief','kiki-subtext'])if(!selected||selected===id)run(`plugins/official/${id}/scripts/sync-manifest.mjs`,['--check']);
   if(!selected||selected==='kiki-relay')run('--test',['--test-timeout=15000','test/relay.test.mjs']);
